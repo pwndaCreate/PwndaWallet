@@ -105,6 +105,20 @@ pub struct MemSample {
     /// one growing. `None` when no row could be typed as a renderer (WMI gave
     /// no command line), so the guard falls back to the working set.
     pub renderer_commit_mb: Option<f64>,
+    /// Every renderer's commit by pid, largest first (2026-10-15). The
+    /// largest alone could not say WHICH window it belongs to, so `mem_guard`
+    /// reloaded every wallet window whenever any renderer crossed its
+    /// threshold, including when the one over it was the `bsx-console`
+    /// window it must never reload. `mem_guard` maps these pids to windows.
+    pub renderers: Vec<RendererCommit>,
+}
+
+/// One WebView2 renderer process's commit (MB).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RendererCommit {
+    pub pid: u32,
+    pub commit_mb: f64,
 }
 
 /// One WebView2 process type within the tree (RAM plan 3.4).
@@ -203,6 +217,19 @@ pub fn latest_renderer_commit_mb() -> Option<u64> {
         .lock()
         .ok()
         .and_then(|g| g.as_ref().and_then(|s| s.renderer_commit_mb.map(|mb| mb as u64)))
+}
+
+/// Every renderer's commit in the latest sample, as (pid, MB), largest first.
+/// Empty until a sample lands or when no process could be typed a renderer.
+pub fn latest_renderer_commits() -> Vec<(u32, u64)> {
+    LATEST
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref()
+                .map(|s| s.renderers.iter().map(|r| (r.pid, r.commit_mb as u64)).collect())
+        })
+        .unwrap_or_default()
 }
 
 /// Append one FRONTEND memory sample (JS heap + DOM/SVG node counts + the
@@ -390,6 +417,8 @@ struct TreeAggregate {
     webview_by_type: Vec<WebviewTypeMb>,
     /// Largest single renderer's commit; `None` if no row was typed renderer.
     renderer_max_commit_bytes: Option<u64>,
+    /// (pid, commit bytes) of every renderer, largest first.
+    renderers: Vec<(u32, u64)>,
 }
 
 fn mb(b: u64) -> f64 {
@@ -492,6 +521,7 @@ fn aggregate_tree(rows: &[ProcessRow], our: u32) -> TreeAggregate {
                     if kind == "renderer" {
                         agg.renderer_max_commit_bytes =
                             Some(agg.renderer_max_commit_bytes.unwrap_or(0).max(c));
+                        agg.renderers.push((pid, c));
                     }
                 }
             }
@@ -543,6 +573,7 @@ fn aggregate_tree(rows: &[ProcessRow], our: u32) -> TreeAggregate {
     by_name.sort_by(|a, b| b.mb.partial_cmp(&a.mb).unwrap_or(std::cmp::Ordering::Equal));
     by_name.truncate(10);
     agg.by_name = by_name;
+    agg.renderers.sort_by(|a, b| b.1.cmp(&a.1));
 
     let mut webview_by_type: Vec<WebviewTypeMb> = by_type
         .into_iter()
@@ -679,6 +710,11 @@ async fn sample_tree() -> Option<MemSample> {
         commit_by_role: agg.commit_by_role,
         webview_by_type: agg.webview_by_type,
         renderer_commit_mb: agg.renderer_max_commit_bytes.map(mb),
+        renderers: agg
+            .renderers
+            .iter()
+            .map(|&(pid, c)| RendererCommit { pid, commit_mb: mb(c) })
+            .collect(),
     })
 }
 
@@ -747,6 +783,21 @@ mod aggregate_tree_tests {
         assert_eq!(r.count, 2);
         assert!((r.commit_mb - 1_200.0).abs() < 0.001);
         assert!((r.max_commit_mb - 900.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn every_renderer_is_listed_by_pid_largest_first() {
+        // mem_guard maps these pids to windows (2026-10-15); the max alone
+        // could not say which window was over the threshold.
+        let rows = vec![
+            row(100, 1, 50, "tauri-eth-wallet.exe", 1000),
+            wv(101, 100, 150, 50, "browser"),
+            wv(102, 101, 200, 300, "renderer"),
+            wv(103, 101, 200, 900, "renderer"),
+            wv(104, 101, 100, 5_000, "gpu-process"),
+        ];
+        let agg = aggregate_tree(&rows, 100);
+        assert_eq!(agg.renderers, vec![(103, 900 * MIB), (102, 300 * MIB)]);
     }
 
     #[test]
