@@ -235,7 +235,14 @@ export async function resolveUtxoAccountBalance(
     const [recv0] = deriveUtxoAddresses(mnemonic, primary, 0, 0, 1);
     const probed = await probeAddresses(primary, [{ ...recv0, chainIndex: 0 }]);
     const only = probed.entries[0];
-    if (probed.complete && only && !only.used && only.balanceSat === 0) {
+    if (!probed.complete) {
+      // The one probe that decides whether to walk could not be answered. A
+      // walk is ~40 more requests to the same sources, so it can only spend
+      // the rate limit that just refused this one (2026-10-09, DOGE): stop,
+      // and report the scan as incomplete rather than guess.
+      return summarize(chain, [], false, 1, false, account);
+    }
+    if (only && !only.used && only.balanceSat === 0) {
       // Untouched account: no history anywhere means no change anywhere.
       await writeAccountState(chain, {
         fingerprint: displayedAddress,

@@ -751,10 +751,55 @@ async function fetchHistoryBitcore(address: string, limit: number, offset: numbe
 /** Balance + history-existence for one DOGE address. Throws when no source
  *  answered — never coerces an outage into a zero. */
 async function probeDogeAddress(address: string): Promise<UtxoProbeResult> {
+  // Bitcore first (2026-10-09): the other two refuse this machine for hours
+  // (Blockchair 430, BlockCypher 429), and Bitcore answers when it is paced.
   return tryEach<UtxoProbeResult>([
+    { name: "bitcore", fn: () => bitcoreProbe(address) },
     { name: "blockchair", fn: () => blockchairProbe(BLOCKCHAIR_BASE, address) },
     { name: "blockcypher", fn: () => blockcypherProbe(BLOCKCYPHER_BASE, address) },
   ]);
+}
+
+/**
+ * Minimum gap between Bitcore requests started by the account probe.
+ *
+ * Measured live 2026-10-09: 60 sequential requests at 4/s (and at 2/s) all
+ * answered 200, while the walk's burst of 4 workers x 20-address blocks had
+ * drawn Cloudflare 1015 / HTTP 429 minutes earlier. The limit is on burst
+ * rate, so the fix is pacing, not fewer calls. A walk of ~40 empty addresses
+ * costs ~10 s at this gap. `setDogeProbeGapMs(0)` lets tests run instantly.
+ */
+let probeGapMs = import.meta.env.MODE === "test" ? 0 : 250;
+let nextProbeSlot = 0;
+export function setDogeProbeGapMs(ms: number): void {
+  probeGapMs = ms;
+  nextProbeSlot = 0;
+}
+async function paceProbe(): Promise<void> {
+  if (probeGapMs <= 0) return;
+  const now = Date.now();
+  const at = Math.max(now, nextProbeSlot);
+  nextProbeSlot = at + probeGapMs;
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
+}
+
+/**
+ * Bitcore probe. Asks for ONE coin first: an address with no coins has never
+ * received anything, so it is unused with balance 0 — one request for the
+ * common (empty) address. Only an address that has coins needs the balance
+ * call, which carries no history count itself.
+ */
+async function bitcoreProbe(address: string): Promise<UtxoProbeResult> {
+  await paceProbe();
+  const coins = await proxyGetJson<BitcoreCoin[]>(`${BITCORE_DOGE}/address/${address}/txs?limit=1`);
+  if (!Array.isArray(coins)) throw new Error("bitcore: unexpected response (not a list of coins)");
+  if (coins.length === 0) return { balanceSat: 0, used: false };
+  await paceProbe();
+  const b = await proxyGetJson<{ confirmed?: number; unconfirmed?: number }>(
+    BITCORE_DOGE_BALANCE(address),
+  );
+  if (typeof b?.confirmed !== "number") throw new Error("bitcore: no balance field in response");
+  return { balanceSat: b.confirmed + (b.unconfirmed ?? 0), used: true };
 }
 
 /**

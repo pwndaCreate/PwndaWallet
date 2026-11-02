@@ -542,7 +542,12 @@ export async function scanUtxoAccount(
   const concurrency = opts?.concurrency ?? SCAN_CONCURRENCY;
 
   const receive = await walkChain(mnemonic, spec, 0, gapLimit, concurrency);
-  const change = await walkChain(mnemonic, spec, 1, gapLimit, concurrency);
+  // A source that failed on the receive chain will fail on the change chain
+  // too; walking it anyway only spends the rate limit that caused the failure
+  // (2026-10-09, DOGE). The scan is INCOMPLETE either way.
+  const change = receive.complete
+    ? await walkChain(mnemonic, spec, 1, gapLimit, concurrency)
+    : { entries: [], scanned: 0, complete: false };
 
   const entries = [...receive.entries, ...change.entries].sort(
     (a, b) => a.chainIndex - b.chainIndex || a.index - b.index,
