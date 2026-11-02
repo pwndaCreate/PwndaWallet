@@ -146,6 +146,7 @@ import {
   assertDepositWindowOpen,
   assertQuoteBinding,
   echoMismatches,
+  signingDeadline,
   statusDescribesDeposit,
   type IntentsQuoteRequestEcho,
 } from "./intents-quote-binding";
@@ -770,7 +771,9 @@ export async function executeIntentsTrade(
 
   // ─── F4 ─ the deposit window is still open for this chain ────────
   assertDepositWindowOpen({
-    deadline: input.intentsQuote.deadline ?? input.quoteRequest.deadline,
+    // The earlier of the two: the response's is the deposit ADDRESS's, 72 h
+    // out. See `signingDeadline`.
+    deadline: signingDeadline(input.intentsQuote.deadline, input.quoteRequest.deadline),
     chainKind: fromMeta.chainKind,
     nowMs: now(),
     ticker: fromMeta.ticker,

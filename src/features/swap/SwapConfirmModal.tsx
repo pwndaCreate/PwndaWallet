@@ -46,6 +46,7 @@ import {
   assertDepositWindowOpen,
   assertQuoteBinding,
   depositWindowMinutesLeft,
+  signingDeadline,
 } from "./intents-quote-binding";
 import { depositMemoToAttach, quoteHasDepositMemo } from "./intents-deposit-memo";
 import { isSendOutcomeUnknown } from "../../wallets/send-outcome";
@@ -222,11 +223,16 @@ export function SwapConfirmModal({
       return String((e as Error)?.message ?? e);
     }
   })();
+  // `depositDeadline` is when the deposit ADDRESS stops listening (the
+  // response's, 72 h past the request's): it bounds history and status
+  // polling. `signBy` is what a deposit must beat to be signed now, the
+  // earlier of the two (2026-10-18: "4349 min to sign" on a 45-minute window).
   const depositDeadline = q.intentsQuote?.deadline ?? q.intentsRequest?.deadline;
+  const signBy = signingDeadline(q.intentsQuote?.deadline, q.intentsRequest?.deadline);
   const windowLeft =
     q.source === "intents"
       ? depositWindowMinutesLeft({
-          deadline: depositDeadline,
+          deadline: signBy,
           chainKind: fromMeta?.chainKind,
           nowMs,
         })
@@ -908,7 +914,7 @@ export function SwapConfirmModal({
           />
           <Stat k="est. time" v={q.etaPretty} />
           {q.source === "intents" && (
-            <Stat k="deposit by" v={formatDepositWindow(depositDeadline, windowLeft)} />
+            <Stat k="deposit by" v={formatDepositWindow(signBy, windowLeft)} />
           )}
           {q.warnings.length > 0 && (
             <div

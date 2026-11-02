@@ -292,6 +292,39 @@ export function depositWindowFor(
 }
 
 /**
+ * The deadline a deposit is checked against before it is signed: the EARLIER
+ * of the one in the quote response and the one this wallet asked for.
+ *
+ * 1Click does not echo the request's deadline back. Measured 2026-10-20 with
+ * two real quotes (synthetic addresses, nothing deposited):
+ *
+ *   request  ADA to LTC  deadline 2026-10-20T15:41:22.863Z   (we asked 45 min)
+ *   response quote.deadline        2026-10-23T15:41:22.863Z   (+72 h, exactly)
+ *   response quote.timeWhenInactive 2026-10-23T15:41:22.863Z
+ *   request  LTC to BTC  deadline 2026-10-20T15:26:42.216Z   (we asked 30 min)
+ *   response quote.deadline        2026-10-23T15:26:42.216Z   (+72 h, exactly)
+ *
+ * So the response deadline is when the deposit ADDRESS goes inactive, three
+ * days out, not the window `INTENTS_DEPOSIT_WINDOWS` was sized for. Checking
+ * only it meant the F4 gate could not fail for a quote under three days old,
+ * and the confirm dialog printed "DEPOSIT BY 05:51 PM (4349 min to sign)" for
+ * a Cardano swap whose window is 45 minutes (2026-10-18 screenshot).
+ *
+ * An unreadable value never wins over a readable one; when neither reads, the
+ * raw value is returned so the caller's own "no readable deadline" refusal
+ * still applies.
+ */
+export function signingDeadline(
+  quoteDeadline: string | null | undefined,
+  requestDeadline: string | null | undefined,
+): string | undefined {
+  const readable = [quoteDeadline, requestDeadline]
+    .filter((d): d is string => typeof d === "string" && Number.isFinite(Date.parse(d)))
+    .sort((a, b) => Date.parse(a) - Date.parse(b));
+  return readable[0] ?? quoteDeadline ?? requestDeadline ?? undefined;
+}
+
+/**
  * Thrown when a quote's deposit window is closed or too close to closing for
  * the origin chain. An ordinary refusal, before anything is signed.
  */

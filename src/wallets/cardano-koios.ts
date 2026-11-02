@@ -130,11 +130,13 @@ export async function getAddressBalance(address: string): Promise<number> {
  * the wallet view.
  */
 export async function submitTx(txCborBytes: Uint8Array): Promise<string> {
-  // We send hex-of-bytes via the proxy because Tauri's IPC layer can't
-  // ship raw binary cleanly. Koios accepts hex when content-type is
-  // `application/cbor` (it decodes either way); the official spec
-  // example uses raw bytes, but in practice the hex path works on every
-  // Koios mirror we've tested.
+  // The IPC layer carries strings, so the bytes travel as hex in `bodyHex`
+  // and the backend turns them back into bytes before they leave. They MUST
+  // leave as bytes: Koios decodes the body as CBOR, and hex TEXT fails at
+  // byte 0 ("DeserialiseFailure 0 expected list len or indef"). That is what
+  // this function sent until 2026-10-18, on the assumption that Koios "decodes
+  // either way"; a dummy transaction posted both ways showed it does not
+  // (raw bytes reached ledger validation, hex text died in the decoder).
   const url = `${KOIOS_BASE}/submittx`;
   const hexBody = Array.from(txCborBytes)
     .map((b) => b.toString(16).padStart(2, "0"))
@@ -142,7 +144,7 @@ export async function submitTx(txCborBytes: Uint8Array): Promise<string> {
   const r = await httpProxyCall({
     method: "POST",
     url,
-    body: hexBody,
+    bodyHex: hexBody,
     headers: {
       "Content-Type": "application/cbor",
       Accept: "application/json",

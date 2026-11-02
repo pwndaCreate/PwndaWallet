@@ -234,17 +234,74 @@ fn parse_https_host(url: &str) -> Result<String, String> {
     Ok(host.to_string())
 }
 
+/// A transport failure with its cause chain attached.
+///
+/// reqwest's `Display` for a failed send is only "error sending request for
+/// url (...)": the reason (connection reset, refused, TLS, DNS, timeout) lives
+/// in `source()`. On 2026-10-18 an ADA swap died on exactly that bare string
+/// for `api.koios.rest/.../epoch_params`, and nothing recorded which of those
+/// it was, so the cause could not be told apart afterwards. The prefix is kept
+/// as it was: callers match on "error sending request" and "http request to".
+pub(crate) fn describe_transport_error(e: &reqwest::Error) -> String {
+    let mut out = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(cause) = source {
+        out.push_str(": ");
+        out.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    let mut kinds = Vec::new();
+    if e.is_timeout() {
+        kinds.push("timeout");
+    }
+    if e.is_connect() {
+        kinds.push("connect");
+    }
+    if e.is_request() {
+        kinds.push("request");
+    }
+    if !kinds.is_empty() {
+        out.push_str(&format!(" [{}]", kinds.join(",")));
+    }
+    out
+}
+
+/// Largest binary body `body_hex` may carry. A Cardano transaction is capped
+/// at 16 KiB by the protocol; this leaves room without letting a caller push
+/// an arbitrary upload through the allowlist.
+const MAX_BODY_HEX_BYTES: usize = 64 * 1024;
+
+/// Decode a `body_hex` argument into the raw bytes to send.
+///
+/// Tauri's IPC carries strings, so a binary body travels as hex and is turned
+/// back into bytes here. Koios's `/submittx` decodes the body as CBOR; sent as
+/// hex TEXT it fails at byte 0 with `expected list len or indef` (2026-10-18).
+fn decode_hex_body(hex_body: &str) -> Result<Vec<u8>, String> {
+    let trimmed = hex_body.trim();
+    if trimmed.is_empty() {
+        return Err("bodyHex is empty".to_string());
+    }
+    if trimmed.len() / 2 > MAX_BODY_HEX_BYTES {
+        return Err(format!("bodyHex exceeds {} bytes", MAX_BODY_HEX_BYTES));
+    }
+    hex::decode(trimmed).map_err(|e| format!("bodyHex is not valid hex: {}", e))
+}
+
 /// Proxy a single HTTP request to an allowlisted https endpoint.
 ///
 /// `method` is "GET" or "POST" (case-insensitive). `body` is sent only for
 /// POST and may be omitted. `headers` is a flat list of `(name, value)`
 /// pairs — the caller is responsible for content-type / accept headers.
+///
+/// `body_hex` (POST only) sends the hex-decoded BYTES instead of `body`, for
+/// endpoints that take a binary payload (Koios `/submittx`, CBOR).
 #[tauri::command]
 pub async fn http_proxy_call(
     method: String,
     url: String,
     body: Option<String>,
     headers: Option<Vec<HttpProxyHeader>>,
+    body_hex: Option<String>,
 ) -> Result<HttpProxyResponse, String> {
     let host = parse_https_host(&url)?;
     if !is_host_allowed(&host) {
@@ -294,13 +351,18 @@ pub async fn http_proxy_call(
         }
     }
     if method_upper == "POST" {
-        req = req.body(body.unwrap_or_default());
+        req = match body_hex {
+            Some(h) => req.body(decode_hex_body(&h)?),
+            None => req.body(body.unwrap_or_default()),
+        };
+    } else if body_hex.is_some() {
+        return Err("bodyHex is only valid on a POST".to_string());
     }
 
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("http request to {} failed: {}", url, e))?;
+        .map_err(|e| format!("http request to {} failed: {}", url, describe_transport_error(&e)))?;
 
     let status = resp.status().as_u16();
     let mut hdrs: Vec<(String, String)> = Vec::new();
@@ -399,5 +461,59 @@ mod tests {
         assert!(parse_https_host("http://insecure.example.com").is_err());
         assert!(parse_https_host("ftp://example.com").is_err());
         assert!(parse_https_host("not-a-url").is_err());
+    }
+}
+
+#[cfg(test)]
+mod body_hex_tests {
+    use super::*;
+
+    #[test]
+    fn a_cbor_transaction_arrives_as_its_bytes_not_as_text() {
+        // First byte of every Shelley-era transaction: CBOR array(4). Sent as
+        // hex TEXT the body began 0x38 ('8'), and Koios answered
+        // "DeserialiseFailure 0 expected list len or indef" (2026-10-18).
+        let bytes = decode_hex_body("84a30081825820abab").unwrap();
+        assert_eq!(bytes[0], 0x84);
+        assert_eq!(bytes.len(), 9);
+        assert_ne!(bytes, "84a30081825820abab".as_bytes());
+    }
+
+    #[test]
+    fn bad_hex_is_refused_before_anything_is_sent() {
+        assert!(decode_hex_body("").is_err());
+        assert!(decode_hex_body("   ").is_err());
+        assert!(decode_hex_body("84a").is_err(), "odd length");
+        assert!(decode_hex_body("zz").is_err());
+    }
+
+    #[test]
+    fn a_body_cannot_be_larger_than_a_transaction_could_be() {
+        let ok = "00".repeat(MAX_BODY_HEX_BYTES);
+        let too_big = "00".repeat(MAX_BODY_HEX_BYTES + 1);
+        assert!(decode_hex_body(&ok).is_ok());
+        assert!(decode_hex_body(&too_big).is_err());
+    }
+}
+
+#[cfg(test)]
+mod transport_error_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_connection_names_its_cause_and_keeps_the_prefix() {
+        // Port 1 on loopback has no listener: the send fails at connect.
+        let err = tauri::async_runtime::block_on(async {
+            reqwest::Client::new()
+                .get("http://127.0.0.1:1/epoch_params")
+                .send()
+                .await
+                .unwrap_err()
+        });
+        let text = describe_transport_error(&err);
+        // The bare reqwest text is "error sending request for url (...)".
+        assert!(text.starts_with("error sending request"), "{text}");
+        assert!(text.len() > err.to_string().len(), "no cause was appended: {text}");
+        assert!(text.contains("[connect"), "{text}");
     }
 }

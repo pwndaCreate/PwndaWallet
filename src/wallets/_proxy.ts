@@ -27,6 +27,13 @@ export async function httpProxyCall(opts: {
   method: "GET" | "POST";
   url: string;
   body?: string;
+  /**
+   * POST only: a binary body, as hex. The backend decodes it and sends the
+   * BYTES. Use this, not `body`, for an endpoint that parses the payload as
+   * binary (Koios `/submittx`, CBOR): `body` goes out as text, so hex placed
+   * there reaches the endpoint as ASCII.
+   */
+  bodyHex?: string;
   headers?: Record<string, string>;
 }): Promise<ProxyResponse> {
   const headersArr = opts.headers
@@ -36,6 +43,7 @@ export async function httpProxyCall(opts: {
     method: opts.method,
     url: opts.url,
     body: opts.body,
+    bodyHex: opts.bodyHex,
     headers: headersArr,
   });
   return raw;

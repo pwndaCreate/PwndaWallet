@@ -1035,7 +1035,14 @@ export function useSwapQuote(args: UseSwapQuoteArgs): SwapQuoteState {
   const probeMinimumNow = useCallback(async (
     hiAmountDisplay?: string,
   ): Promise<{ amount: string | null; detail: string | null; local?: boolean }> => {
-    const none = (detail: string | null) => ({ amount: null, detail });
+    // `detail` is what the MIN toast prints after "NEAR said:". The probes hand
+    // back the proxy's raw `proxy returned 400: {"error":"UPSTREAM",...}`
+    // envelope, so unwrap it here; the 2026-10-18 AVAX to POL toast printed the
+    // whole JSON, requestId and all.
+    const none = (detail: string | null) => ({
+      amount: null,
+      detail: detail == null ? null : probeDetailText(detail),
+    });
     // Nothing was asked of NEAR's quote endpoint: `detail` is our sentence.
     const local = (detail: string) => ({ amount: null, detail, local: true });
     const fromMeta =
@@ -2462,6 +2469,18 @@ export function humanizeError(
       : `Quote request rejected by upstream (HTTP 4xx). No further detail was returned.`;
   }
   return msg;
+}
+
+/**
+ * The text a failed MIN probe shows after "NEAR said:": the venue's own
+ * sentence when the error carries the proxy envelope, otherwise the message
+ * unchanged. Never the envelope.
+ *
+ * Exported so a test can pin it against the verbatim 2026-10-18 AVAX to POL
+ * toast rather than a paraphrase of it.
+ */
+export function probeDetailText(msg: string): string {
+  return upstreamSentence(msg) ?? msg;
 }
 
 /**
