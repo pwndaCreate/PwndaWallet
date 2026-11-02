@@ -99,7 +99,6 @@ export const COIN_NAME_TO_TICKER: Readonly<Record<string, string>> = {
   PIVX: "PIVX",
   DASH: "DASH",
   FIRO: "FIRO",
-  NAVCOIN: "NAV",
   BITCOINCASH: "BCH",
   DOGECOIN: "DOGE",
   ZEPHYR: "ZEPH",

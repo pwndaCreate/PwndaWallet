@@ -293,8 +293,9 @@ export function firstUnusedReceiveAddress(
  * shares keys with. Two spenders with two change policies on one account is
  * exactly how the 2026-08-22 LTC incident happened.
  *
- * Lowest-unused is the rule the engine itself now follows
- * (`PWNDA-PATCH-9`, `wallet_manager.py::getNewInternalAddress`): it keeps the
+ * Lowest-unused is the rule the engine itself now follows (upstream's own
+ * since BasicSwap v0.19.1, `3b6040a8`; Grove carried it as PWNDA-PATCH-9
+ * before that, in the since-deleted `getNewInternalAddress`): it keeps the
  * change chain DENSE, so the widest run of unused indices — the number a
  * restoring wallet's gap limit races against (see `assessGapHeadroom`) —
  * never grows from our own spends. MAX+1 would be fine too when the chain is

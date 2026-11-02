@@ -58,7 +58,7 @@ pub const DISTRO_SLUG: &str = "pwnda-grove";
 /// `PIN_BASICSWAP_TAG`. Kept honest by [`tests::expected_version_matches_the_pin`]
 /// — the constant cannot drift from the pin without a test going red, which is the
 /// whole point: a *restated* version in a comment is what went stale before.
-pub const EXPECTED_UPSTREAM_VERSION: &str = "0.19.0";
+pub const EXPECTED_UPSTREAM_VERSION: &str = "0.19.1";
 
 /// How many patches the series carries. Kept honest by
 /// [`tests::expected_patch_level_matches_the_series`], which counts
@@ -142,7 +142,12 @@ pub const EXPECTED_UPSTREAM_VERSION: &str = "0.19.0";
 /// 38 -> 40 on 2026-10-15: 0040 (the engine Zano client sends the extension
 /// Origin v2.2.3 requires) and 0041 (`/json/pwndashutdown`). Both touch
 /// `basicswap/`, so both count.
-pub const EXPECTED_PATCH_LEVEL: u32 = 40;
+/// 40 -> 39 on 2026-10-29, with the rebase onto v0.19.1: upstream fixed what
+/// 0009, 0029 and 0034 fixed, so they were retired (-3), and 0042 (ZANO's half
+/// of the v0.19.1 engine surface) and 0043 (BCH's own electrum header chain)
+/// were added (+2). 0010 shrank but stays. The level is a count of files, so
+/// a retirement lowers it; the upstream version in the id is what moved.
+pub const EXPECTED_PATCH_LEVEL: u32 = 39;
 
 /// The identifier this build expects a correctly-patched runtime to carry,
 /// e.g. `pwnda-grove 0.18.5+p26`.

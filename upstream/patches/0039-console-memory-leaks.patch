@@ -77,7 +77,7 @@ Verification: scripts/swap/verify-console-memory.mjs drives the real
 cleanup-manager.js and tooltips-manager.js. Pristine v0.19.0: 0/6 checks pass
 (the negative control). With this patch: 6/6.
 
-Applies to: basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38), after PATCH-38.
+Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385), after PATCH-38.
 Marker: PWNDA-PATCH-39
 
 diff --git a/basicswap/static/js/modules/cache-manager.js b/basicswap/static/js/modules/cache-manager.js

@@ -10,7 +10,25 @@ re-fetch deterministically from the pin table below on any machine.
 
 ## The pin (Phase-0 "pin an upstream release tag" — recorded 2026-08-15)
 
-> ## v0.19.0 + p37 — STAGED, not deployed (2026-10-06)
+> ## v0.19.1 + p39 — STAGED, not deployed (2026-10-29)
+>
+> `pwnda-grove 0.19.1+p39`, staged on both platforms from copies of the deployed
+> runtimes, with the three wheels that moved swapped in (basicswap, pycryptodome
+> 4.0.0, python-gnupg 0.5.7): `.swap-sidecar-work/bump-v0.19.1/runtime` (Windows) and
+> `.swap-sidecar-work/bump-v0.19.1/linux-runtime` (Linux, `cp -a` inside WSL). Both
+> `apply-engine-patches --check`: stamp agrees; the two engine trees are identical to
+> each other and to the rebased scratch tree. All seventeen `verify-*.py` suites and
+> `verify-console-memory.mjs` pass with the staged runtime's own interpreter. **The
+> pinned clone WAS moved** to v0.19.1, because the series and the `createoffers.py`
+> asset now only fit it. So until the deploy, `check-basicswap-upstream.mjs` reports
+> the DEPLOYED runtime as behind the pin, and `grove.rs` warns about it: expected.
+> **Datadir migration:** `CURRENT_DB_VERSION` 40 -> 42 on first start (additive: a
+> nullable `xmr_swaps.intent_accept_prepared_at`, an index on `xmr_split_data.bid_id`).
+> Back up the datadir first; rollback is runtime AND datadir together. **Not yet
+> done:** a regtest settle, and the deploy. Plan and findings:
+> `PwndaWalletVault/wiki/synthesis/grove-v0.19.1-bump-plan.md`; record: `log.md` 2026-10-29.
+>
+> ## v0.19.0 + p37 — STAGED 2026-10-06, then deployed (reached `+p40` by 2026-10-15); superseded by the deploy of the above
 >
 > `pwnda-grove 0.19.0+p37`, staged on both platforms from copies of the deployed
 > runtimes: `.swap-sidecar-work/bump-v0.19.0/runtime` (Windows) and
@@ -84,8 +102,10 @@ re-fetch deterministically from the pin table below on any machine.
 
 | repo | tag | commit | tag date | local path |
 |---|---|---|---|---|
-| github.com/basicswap/basicswap | **v0.19.0** | `277b46b0278f1cc76199f7e847988647a1b36e38` | 2026-10-03 | `upstream/basicswap/` |
+| github.com/basicswap/basicswap | **v0.19.1** | `de61f913cbe7c9289dcc735df505daa6f8b19385` | 2026-10-27 | `upstream/basicswap/` |
 | github.com/basicswap/coincurve | **basicswap_v0.4** | `ff375ce4ac551afc99f359da784ffceeda03203f` | 2026-08-13 | `upstream/coincurve/` |
+
+Notes at pin time (v0.19.1, 2026-10-29): moved from `v0.19.0` (255 commits; `origin/master` is the tag, `dev` is two dependabot commits further). **Wire:** `messages_npb.py` byte-identical, protocol floors unchanged, BidStates numbering stable. **Datadir migration:** `CURRENT_DB_VERSION` 40 -> 42 (`CURRENT_DB_DATA_VERSION` stays 10), additive. **Dependencies:** `pycryptodome` 3.23.0 -> 4.0.0 and `python-gnupg` 0.5.6 -> 0.5.7 (both pinned in `fetch-swap-runtime.mjs`, hashes from PyPI and from `sha256sum`, which agreed); coincurve fork unchanged. **Wrapper:** the `/json/network` endpoint was removed with the unfinished p2p listener (`47d07f30`); nothing in pwnda called it. Navcoin retired (`Coins.NAV` commented out). What upstream changed that reaches Grove: electrum data verified against a header chain synced from checkpoints (BCH needed its own -- PATCH-43), the coin-B spend for XMR-family coins tracked through the daemon (`createBLockSpendTx`; ZANO kept on its old path -- PATCH-42), `unlockWallet(encrypt_if_unencrypted=)` (ZANO's override lacked it -- PATCH-42), `getTotalBalance` deleted for `ci.getBalances()`, and fixes that retired PATCH-9, PATCH-29, PATCH-34 and half of PATCH-10. Series: forty files, `+p39`. The `createoffers.py` asset was refreshed to v0.19.1's.
 
 Notes at pin time (v0.19.0, 2026-10-06): moved from `v0.18.9` across v0.18.10 and v0.19.0 (64 commits). **Datadir migration:** `CURRENT_DB_VERSION` 38 -> 40 (`CURRENT_DB_DATA_VERSION` stays 10). `upgradeDatabaseFromSchema` adds four nullable columns (`bids.plan_id`, `xmr_swaps.split_parent_msg_id`, `xmr_swaps.accept_prepared_at`, `xmr_split_data.parent_msg_id`) and sets `db_version` 40; `db_upgrades.py` itself did not change. **Wire:** `XmrSplitMessage` gains field 5 `parent_msg_id`; `PROTOCOL_VERSION_ADAPTOR_SIG` 6 -> 7 while `MINPROTO_VERSION_ADAPTOR_SIG` stays 6, and the field is sent only to a peer whose offer/bid says protocol 7 (a 0.18.x decoder raises `KeyError` on an unknown field). `requirements.txt` did not move, so only the basicswap wheel pin changed (`basicswap-0.19.0-py3-none-any.whl`, sha256 `59025211…f6593e`). What upstream changed: Smart Buy (batched bids, preselected lock inputs, batched coin B locks, `bids/plan` + `bids/bulk`), accept persistence and re-send, Nostr and SimpleX v7 networks (`/json/networks`), oracles replacing CoinGecko-only rates (ids now in each coin's chainparams `rate_ids`; `/json/rates` returns `oracle`, not `coingecko`), a `prepare.py` refactor, and Particl 27.2.6 / Firo 0.14.18.1 as prepare.py's download defaults (the bundled Particl stays 27.2.4.0, supplied by `--bindir`). Eleven patches stopped applying under `git apply`; ten were regenerated by a git rebase (0007, 0014, 0016, 0018, 0020, 0021, 0026, 0028, 0037, plus 0008 revised), 0023 and 0038 were cumulative-apply artifacts and apply unchanged. Nothing was superseded or deleted; the series is still 38 files (+p37). Found on the way, and fixed in the regenerated patches: PATCH-18's `BCHInterface.fundSCLockTx` had not accepted the engine's `cursor=` since v0.18.7 (every BCH chain-A lock raised `TypeError`, deployed tree included), the new `publishBLockTxs` had no PATCH-8 guard, ZEPH/ZANO lacked the `rate_ids` the oracles now require, PATCH-26's coin entries used the removed `coingeckoId` shape, and PATCH-20 had been merged into a function upstream rewrote. The `createoffers.py` asset was refreshed to v0.19.0's (the v0.18.9 script reads the old `coingecko` keys).
 
@@ -99,7 +119,7 @@ exact tag `upstream/basicswap/requirements.txt:7` pins AND the tag
 
 ```
 git clone https://github.com/basicswap/basicswap upstream/basicswap
-git -C upstream/basicswap checkout v0.19.0
+git -C upstream/basicswap checkout v0.19.1
 git clone https://github.com/basicswap/coincurve upstream/coincurve
 git -C upstream/coincurve checkout basicswap_v0.4
 ```

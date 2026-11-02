@@ -1229,7 +1229,7 @@ export async function consolidateLtcAccount(
  * rather than fragments"; that theory put every send's change on the one
  * address receive rotation exists to stop reusing, and it was the opposite of
  * what Electrum, Sparrow, BlueWallet, Trezor Suite, Exodus and the swap engine
- * (PWNDA-PATCH-9) all do. Two spenders with two change policies on one
+ * (upstream since v0.19.1, PWNDA-PATCH-9 before) all do. Two spenders with two change policies on one
  * account is how the 2026-08-22 incident happened; now there is one policy.
  * The balance side already walks the internal chain and its cheap path keeps
  * a lookahead window past the highest used index, so the change is visible on

@@ -42,14 +42,16 @@ sit in the tuple; nothing about the ZANO wallet-rpc work changed.
 
 Rebased 2026-10-06 onto basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38): context only. Upstream imports the Nostr and SimpleX prepare modules right after the nmc import, where this patch adds zano's; zano's import stays with the coins, before them. The diff below is regenerated; the change it makes is the same.
 
+Rebased 2026-10-29 onto basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385). Two things moved. (1) Context: upstream added `max_electrum_servers` to the settings passthrough, next to this patch's `external_main_wallet`. (2) Upstream deleted BasicSwap.getTotalBalance (a0ca1622); the balance notifier now reads ci.getBalances(). This patch's ZANO `getbalance` branch lived in getTotalBalance, so it is removed here and ZanoInterface.getBalances carries it (PATCH-42). A 3-way merge would instead have resurrected the old function body inside sendRedeemTxn; pyflakes reported `undefined name 'coin_type'` five times. The diff below is regenerated.
+
 diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
-index 838b300..19b29a1 100644
+index 93b4e36..04782d2 100644
 --- a/basicswap/basicswap.py
 +++ b/basicswap/basicswap.py
-@@ -968,6 +968,17 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
-             "electrum_port",
+@@ -1038,6 +1038,17 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
              "electrum_ssl",
              "electrum_poll_interval",
+             "max_electrum_servers",
 +            # PWNDA-PATCH-16: ZanoInterface.__init__ reads
 +            # coin_settings.get("external_main_wallet", False) (interface/zano/zano.py)
 +            # -- a plain boolean passthrough, distinct from XMR's own
@@ -64,7 +66,7 @@ index 838b300..19b29a1 100644
          ):
              if setting_name in chain_client_settings:
                  self.coin_clients[coin][setting_name] = chain_client_settings[
-@@ -1015,7 +1026,55 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -1085,7 +1096,55 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                  self.coin_clients[coin]["walletrpcport"] = chain_client_settings.get(
                      "walletrpcport", chainparams[coin][self.chain]["walletrpcport"]
                  )
@@ -121,7 +123,7 @@ index 838b300..19b29a1 100644
                      self.coin_clients[coin]["walletrpcauth"] = (
                          chain_client_settings["walletrpcuser"],
                          chain_client_settings["walletrpcpassword"],
-@@ -1305,6 +1364,15 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -1381,6 +1440,15 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
              from .interface.zephyr.zephyr import ZEPHInterface
  
              return ZEPHInterface(self.coin_clients[coin], self.chain, self)
@@ -137,7 +139,7 @@ index 838b300..19b29a1 100644
          elif coin == Coins.PIVX:
              from .interface.pivx.pivx import PIVXInterface
  
-@@ -1461,6 +1529,9 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -1540,6 +1608,9 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                      # PWNDA-PATCH-14: Zephyr polls chain state the same way
                      # every other xmr-family coin does.
                      Coins.ZEPH: threadPollXMRChainState,
@@ -147,36 +149,13 @@ index 838b300..19b29a1 100644
                  }.get(
                      c, threadPollChainState
                  )  # default case
-@@ -8661,7 +8732,21 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
-             if self.coin_clients[coin_type].get("connection_type") == "electrum":
-                 return ci.getSpendableBalance()
-             if hasattr(ci, "rpc_wallet"):
--                if coin_type in self.xmr_based_coins:
-+                if coin_type == Coins.ZANO:
-+                    # PWNDA-PATCH-16 [REU26 RUNG 5-6 bug, ported]: ZANO's wallet-rpc
-+                    # method is `getbalance` (one word), not Monero's `get_balance`
-+                    # -- ZANO joined self.xmr_based_coins above it, and without this
-+                    # branch every getTotalBalance(ZANO) call raises "Method not
-+                    # found" here and silently falls back to
-+                    # ci.getSpendableBalance() at the bottom of this function (the
-+                    # broad except at the end), which is a functioning but
-+                    # needlessly-degraded path. See REU26's identical fix,
-+                    # basicswap.py:7522-7526 in the flat fork. ZEPH does not need
-+                    # this branch -- ZEPHInterface inherits XMRInterface's standard
-+                    # get_balance wallet-rpc shape (PWNDA-PATCH-13).
-+                    balance_info = ci.rpc_wallet("getbalance")
-+                    return balance_info["balance"]
-+                elif coin_type in self.xmr_based_coins:
-                     balance_info = ci.rpc_wallet("get_balance")
-                     return balance_info["balance"]
-                 elif coin_type == Coins.PART:
 diff --git a/basicswap/bin/prepare.py b/basicswap/bin/prepare.py
-index 15a4620..78de4bc 100644
+index 4ce7bba..3b7b3cc 100644
 --- a/basicswap/bin/prepare.py
 +++ b/basicswap/bin/prepare.py
-@@ -75,6 +75,7 @@ from basicswap.interface.firo.core import prepare_module as firo_prepare
+@@ -76,6 +76,7 @@ from basicswap.interface.pivx.core import prepare_module as pivx_prepare
+ from basicswap.interface.firo.core import prepare_module as firo_prepare
  from basicswap.interface.doge.core import prepare_module as doge_prepare
- from basicswap.interface.nav.core import prepare_module as nav_prepare
  from basicswap.interface.nmc.core import prepare_module as nmc_prepare
 +from basicswap.interface.zano.core import prepare_module as zano_prepare
  from basicswap.network.nostr.prepare import prepare_module as nostr_prepare
@@ -190,7 +169,7 @@ index 15a4620..78de4bc 100644
  }
  
  known_coins = {
-@@ -170,6 +172,18 @@ known_coins = {
+@@ -165,6 +167,18 @@ known_coins = {
          doge_prepare.version_tag,
          doge_prepare.signers.keys(),
      ),
@@ -208,29 +187,29 @@ index 15a4620..78de4bc 100644
 +    ),
  }
  
- disabled_coins = [
+ disabled_coins = []
 diff --git a/basicswap/chainparams.py b/basicswap/chainparams.py
-index e291690..67b7021 100644
+index a290ef3..862810e 100644
 --- a/basicswap/chainparams.py
 +++ b/basicswap/chainparams.py
-@@ -21,6 +21,7 @@ from basicswap.interface.dash.chainparams import params as dash_params
+@@ -20,6 +20,7 @@ from basicswap.interface.pivx.chainparams import params as pivx_params
+ from basicswap.interface.dash.chainparams import params as dash_params
  from basicswap.interface.firo.chainparams import params as firo_params
- from basicswap.interface.nav.chainparams import params as nav_params
  from basicswap.interface.bch.chainparams import params as bch_params
 +from basicswap.interface.zano.chainparams import params as zano_params
  
  
  class Coins(IntEnum):
-@@ -39,7 +40,7 @@ class Coins(IntEnum):
+@@ -38,7 +39,7 @@ class Coins(IntEnum):
      FIRO = 13
-     NAV = 14
+     # NAV = 14
      LTC_MWEB = 15
 -    # ZANO = 16
 +    ZANO = 16  # PWNDA-PATCH-16: upstream's own reserved slot (uncommented, not renumbered)
      BCH = 17
      DOGE = 18
      ZEPH = 19  # PWNDA-PATCH-14: Zephyr Protocol
-@@ -61,8 +62,14 @@ scriptless_coins = (
+@@ -60,8 +61,14 @@ scriptless_coins = (
      # PWNDA-PATCH-14: Zephyr is scriptless (Monero-family -- no scripts on
      # its side of a swap at all, same as XMR/WOW).
      Coins.ZEPH,
@@ -246,7 +225,7 @@ index e291690..67b7021 100644
  
  chainparams = {
      Coins.PART: part_params,
-@@ -79,6 +86,7 @@ chainparams = {
+@@ -77,6 +84,7 @@ chainparams = {
      Coins.BCH: bch_params,
      Coins.DOGE: doge_params,
      Coins.ZEPH: zephyr_params,

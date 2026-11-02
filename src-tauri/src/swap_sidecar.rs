@@ -1916,7 +1916,8 @@ pub fn check_endpoint(segs: &[String], method: ApiMethod) -> Result<(), String> 
         // ── flat readers ───────────────────────────────────────────────
         ("coins", [], Get) => true,
         ("walletbalances", [], Get) => true,
-        ("network", [], Get) => true,
+        // `network` went with upstream's unfinished p2p listener in v0.19.1
+        // (47d07f30); nothing here called it, and a removed endpoint is denied.
         ("notifications", [], Get) => true,
         ("active", [], Get) => true,
         ("rateslist", [], Get) => true,
@@ -18474,7 +18475,6 @@ Please restart with -reindex or -reindex-chainstate to recover.
             "sentoffers",
             "bids",
             "sentbids",
-            "network",
             "notifications",
             "active",
             "rateslist",

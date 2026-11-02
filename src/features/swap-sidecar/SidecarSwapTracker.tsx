@@ -162,7 +162,8 @@ function Header({
  *
  * The engine's own recovery (PWNDA-PATCH-11) is safe to call repeatedly: it
  * commits nothing, takes no target state, and the step it re-queues is
- * idempotent against an on-chain duplicate (PWNDA-PATCH-10). So an automatic
+ * idempotent against an on-chain duplicate (upstream since v0.19.1, which
+ * records the redeem before publishing it; PWNDA-PATCH-10 before). So an automatic
  * retry would be defensible. It is still a button, for one reason: reaching
  * `BID_ERROR` means the engine hit something it could not resolve, and a
  * wallet that silently retries a fund-adjacent operation on a loop is a wallet

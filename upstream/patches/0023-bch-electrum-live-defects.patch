@@ -76,11 +76,13 @@ patch level (p21 -> p22).
 
 Rebased 2026-09-17 onto basicswap v0.18.9 (5471e609b9fbcba1a528dac60e2e06fc2f1a8ca4): upstream rewrote `scriptToP2SH32LockingBytecode`'s hint to `bytes | str`, inside this patch's context. The diff below is regenerated; the change it makes is the same.
 
+Rebased 2026-10-29 onto basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385): context only. A getBalances method upstream added sits next to one of this patch's hunks. The diff below is regenerated; the change it makes is the same.
+
 diff --git a/basicswap/interface/bch/bch.py b/basicswap/interface/bch/bch.py
-index f17e65d..90c7e7b 100644
+index 8bc1027..0f8b380 100644
 --- a/basicswap/interface/bch/bch.py
 +++ b/basicswap/interface/bch/bch.py
-@@ -138,6 +138,18 @@ class BCHInterface(BTCInterface):
+@@ -148,6 +148,18 @@ class BCHInterface(BTCInterface):
  
      def getUnspentsByAddr(self):
          unspent_addr = dict()
@@ -99,7 +101,7 @@ index f17e65d..90c7e7b 100644
          unspent = self.rpc_wallet("listunspent")
          for u in unspent:
              if u.get("spendable", False) is False:
-@@ -232,10 +244,18 @@ class BCHInterface(BTCInterface):
+@@ -219,10 +231,18 @@ class BCHInterface(BTCInterface):
          address = self.encodeScriptDest(lock_tx_dest)
  
          if not self.isAddressMine(address, or_watch_only=True):
@@ -122,7 +124,7 @@ index f17e65d..90c7e7b 100644
  
          return address
  
-@@ -251,10 +271,20 @@ class BCHInterface(BTCInterface):
+@@ -238,10 +258,20 @@ class BCHInterface(BTCInterface):
                  # cashaddr string; passed no scripthash, it would silently
                  # store "" and break the electrum scripthash subscription
                  # this whole light-mode path exists for.  Compute BCH's
@@ -147,7 +149,7 @@ index f17e65d..90c7e7b 100644
                  wm.importWatchOnlyAddress(
                      self.coin_type(),
                      address,
-@@ -376,6 +406,22 @@ class BCHInterface(BTCInterface):
+@@ -369,6 +399,22 @@ class BCHInterface(BTCInterface):
              return CScript([OP_HASH256, script_hash, OP_EQUAL])
  
      def withdrawCoin(self, value: float, addr_to: str, subfee: bool):
@@ -170,7 +172,7 @@ index f17e65d..90c7e7b 100644
          params = [addr_to, value, "", "", subfee, 0, False]
          return self.rpc_wallet("sendtoaddress", params)
  
-@@ -401,6 +447,31 @@ class BCHInterface(BTCInterface):
+@@ -394,6 +440,31 @@ class BCHInterface(BTCInterface):
          lock_tx_vout: int,
          script_pk: bytes,
      ) -> (int, int):
@@ -202,7 +204,7 @@ index f17e65d..90c7e7b 100644
          txout = self.rpc("gettxout", [chain_b_lock_txid.hex(), lock_tx_vout, True])
          actual_value = self.make_int(txout["value"])
          return lock_tx_vout, actual_value
-@@ -598,6 +669,17 @@ class BCHInterface(BTCInterface):
+@@ -591,6 +662,17 @@ class BCHInterface(BTCInterface):
          )
  
      def getSpendableBalance(self) -> int:
@@ -219,12 +221,12 @@ index f17e65d..90c7e7b 100644
 +
          return self.make_int(self.rpc_wallet("getbalance", ["*", 1, False]))
  
-     def getScriptDest(self, script):
+     def getBalances(self) -> tuple[int, int]:
 diff --git a/basicswap/interface/electrumx.py b/basicswap/interface/electrumx.py
-index 2f84810..83ce159 100644
+index 4988f07..c69bb4b 100644
 --- a/basicswap/interface/electrumx.py
 +++ b/basicswap/interface/electrumx.py
-@@ -127,7 +127,10 @@ DEFAULT_ELECTRUM_SERVERS = {
+@@ -159,7 +159,10 @@ DEFAULT_ELECTRUM_SERVERS = {
          {"host": "bch.imaginary.cash", "port": 50002, "ssl": True},
          {"host": "bch0.kister.net", "port": 50002, "ssl": True},
          {"host": "bch.loping.net", "port": 50002, "ssl": True},

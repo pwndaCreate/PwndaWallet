@@ -59,8 +59,10 @@ patch level (p22 -> p23).
 
 Rebased 2026-09-17 onto basicswap v0.18.9 (5471e609b9fbcba1a528dac60e2e06fc2f1a8ca4): the context moved with upstream's typing cleanup in wallet_manager.py. The diff below is regenerated; the change it makes is the same.
 
+Rebased 2026-10-29 onto basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385): context only. _computeScripthash now decodes with segwit_addr.decode_segwit_address, which also returns the witness version (4446d34a, "check the witness version wherever an address is decoded"). The BCH branch still returns before that decode. The diff below is regenerated; the change it makes is the same.
+
 diff --git a/basicswap/wallet_manager.py b/basicswap/wallet_manager.py
-index 4148ea8..31227c4 100644
+index a8adf09..75d26e6 100644
 --- a/basicswap/wallet_manager.py
 +++ b/basicswap/wallet_manager.py
 @@ -308,11 +308,15 @@ class WalletManager:
@@ -81,7 +83,7 @@ index 4148ea8..31227c4 100644
              return address, scripthash, pubkey
          # PWNDA-PATCH-19 (Grove-only, BCH account-key glue -- this patch's
          # entire reason to exist): the `if coin_type == Coins.BCH:` branch
-@@ -1385,7 +1389,69 @@ class WalletManager:
+@@ -1398,7 +1402,69 @@ class WalletManager:
          # Legacy two-time-pad XOR format.
          return bytes(a ^ b for a, b in zip(encrypted_key, self._getXorKey(coin_type)))
  
@@ -148,6 +150,6 @@ index 4148ea8..31227c4 100644
 +            # scripthash -- silently, and indistinguishably from an
 +            # address that simply has no funds yet.
 +            return self._bchScripthashForAddress(address)
-         _, data = segwit_addr.decode(self._getHRP(coin_type), address)
-         if data is None:
-             return ""
+         version, data = segwit_addr.decode_segwit_address(
+             self._getHRP(coin_type), address
+         )

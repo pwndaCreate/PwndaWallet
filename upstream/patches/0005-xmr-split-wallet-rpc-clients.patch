@@ -49,17 +49,19 @@ deployment and for the WOW interface that subclasses this one.
 
 Not an upstream-PR candidate: it exists to serve an embedding host.
 
-Applies to: basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38)
+Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385)
 Marker in patched source: PWNDA-PATCH-5
 ---
  basicswap/interface/xmr/xmr.py | 105 ++++++++++++---
  1 file changed, 102 insertions(+), 3 deletions(-)
 
+Rebased 2026-10-29 onto basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385), and EXTENDED. Context: _openWallet now resets `self._chain_synced_until = 0` before opening; the _selectWallet call follows it. Extension: v0.19.1 sets a password on any XMR wallet the engine cannot open with its own at unlock (encryptIfUnencrypted, 588d8693). For the host-managed main wallet that was already unreachable -- openWallet's host branch returns before any password is tested, and changeWalletPassword refuses under this patch -- but an unlock path that could rotate the password on the user's own wallet should not rest on two indirect facts, so encryptIfUnencrypted now returns at once when _external_main_wallet is set. ZEPHInterface inherits it. The diff below is regenerated.
+
 diff --git a/basicswap/interface/xmr/xmr.py b/basicswap/interface/xmr/xmr.py
-index 6cd0680..f8a044d 100644
+index a5610c0..31136b1 100644
 --- a/basicswap/interface/xmr/xmr.py
 +++ b/basicswap/interface/xmr/xmr.py
-@@ -188,19 +188,88 @@ class XMRInterface(CoinInterface):
+@@ -201,19 +201,88 @@ class XMRInterface(CoinInterface):
              default_timeout=self._rpctimeout,
              tag="Node ",
          )  # non-json endpoint
@@ -149,7 +151,7 @@ index 6cd0680..f8a044d 100644
          if self._wallet_password is not None:
              params["password"] = self._wallet_password
          rv = self.rpc_wallet("generate_from_keys", params)
-@@ -220,6 +289,21 @@ class XMRInterface(CoinInterface):
+@@ -233,6 +302,21 @@ class XMRInterface(CoinInterface):
  
      def openWallet(self, filename):
          is_default: bool = filename == self._wallet_filename
@@ -171,17 +173,17 @@ index 6cd0680..f8a044d 100644
          if is_default and self._cached_main_wallet_address is not None:
              try:
                  if (
-@@ -241,6 +325,9 @@ class XMRInterface(CoinInterface):
-                 pass
+@@ -255,6 +339,9 @@ class XMRInterface(CoinInterface):
  
      def _openWallet(self, filename):
+         self._chain_synced_until = 0
 +        # PWNDA-PATCH-5: reachable without going through `openWallet`, so it
 +        # selects too rather than trusting the caller to have done it.
 +        self._selectWallet(filename)
          params = {"filename": filename}
          if self._wallet_password is not None:
              params["password"] = self._wallet_password
-@@ -330,12 +417,17 @@ class XMRInterface(CoinInterface):
+@@ -347,12 +434,17 @@ class XMRInterface(CoinInterface):
              self.openWallet(self._wallet_filename)
  
      def testDaemonRPC(self, with_wallet=True) -> None:
@@ -201,7 +203,7 @@ index 6cd0680..f8a044d 100644
          return self._core_version
  
      def getBlockchainInfo(self):
-@@ -870,6 +962,13 @@ class XMRInterface(CoinInterface):
+@@ -1057,6 +1149,13 @@ class XMRInterface(CoinInterface):
          self, old_password, new_password, check_seed_if_encrypt: bool = True
      ):
          self._log.info(f"changeWalletPassword - {self.ticker()}")
@@ -215,3 +217,17 @@ index 6cd0680..f8a044d 100644
          orig_password = self._wallet_password
          if old_password != "":
              self._wallet_password = old_password
+@@ -1104,6 +1203,13 @@ class XMRInterface(CoinInterface):
+                     raise
+ 
+     def encryptIfUnencrypted(self, password: str) -> None:
++        # PWNDA-PATCH-5: never for the host-managed main wallet. The host owns
++        # its password; a wallet the engine cannot open with ITS password is
++        # not an unencrypted wallet, and setting one would lock the host out.
++        # (openWallet's host branch and changeWalletPassword's refusal already
++        # make this unreachable; this says so where the decision is made.)
++        if self._external_main_wallet:
++            return
+         with self._mx_wallet:
+             self._cached_main_wallet_address = None
+             try:

@@ -142,7 +142,7 @@ basicswap/interface/electrumx.py and basicswap/bin/prepare.py's
 `electrum_supported_coins` dict are PWNDA-PATCH-18's (BCH) files, not
 touched here.
 
-Applies to: basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38),
+Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385),
 after PWNDA-PATCH-13 (basicswap/interface/zephyr/ must exist first).
 Marker: PWNDA-PATCH-14
 ---
@@ -154,11 +154,13 @@ edited hunk headers whose declared line counts no longer matched their bodies
 
 Rebased 2026-10-06 onto basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38): context only. Upstream's tabbed settings page added `active_tab = "coins"` inside the coin form handler, next to this patch's first page_settings.py hunk. The diff below is regenerated; the change it makes is the same.
 
+Rebased 2026-10-29 onto basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385): context only. Upstream retired Navcoin: `Coins.NAV = 14` is commented out and its chainparams import and entry are gone, next to this patch's chainparams.py hunks. ZEPH keeps id 19, which upstream still leaves unclaimed. The diff below is regenerated; the change it makes is the same.
+
 diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
-index fda2485..838b300 100644
+index 7afdf17..93b4e36 100644
 --- a/basicswap/basicswap.py
 +++ b/basicswap/basicswap.py
-@@ -1298,6 +1298,13 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -1374,6 +1374,13 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
              from .interface.wow.wow import WOWInterface
  
              return WOWInterface(self.coin_clients[coin], self.chain, self)
@@ -172,7 +174,7 @@ index fda2485..838b300 100644
          elif coin == Coins.PIVX:
              from .interface.pivx.pivx import PIVXInterface
  
-@@ -1451,6 +1458,9 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -1530,6 +1537,9 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                  thread_func = {
                      Coins.XMR: threadPollXMRChainState,
                      Coins.WOW: threadPollXMRChainState,
@@ -183,10 +185,10 @@ index fda2485..838b300 100644
                      c, threadPollChainState
                  )  # default case
 diff --git a/basicswap/bin/prepare.py b/basicswap/bin/prepare.py
-index c2f6636..15a4620 100644
+index 9374763..4ce7bba 100644
 --- a/basicswap/bin/prepare.py
 +++ b/basicswap/bin/prepare.py
-@@ -65,6 +65,11 @@ from basicswap.interface.wow.core import (
+@@ -67,6 +67,11 @@ from basicswap.interface.wow.core import (
      DEFAULT_WOW_RESTORE_HEIGHT,
      prepare_module as wow_prepare,
  )
@@ -222,7 +224,7 @@ index c2f6636..15a4620 100644
      "pivx": (
          pivx_prepare.version,
          pivx_prepare.version_tag,
-@@ -1537,6 +1552,10 @@ def main():
+@@ -1729,6 +1744,10 @@ def main():
          "namecoin": nmc_prepare.getConfigSegment(prepare_ctx),
          "monero": xmr_prepare.getConfigSegment(prepare_ctx),
          "wownero": wow_prepare.getConfigSegment(prepare_ctx),
@@ -234,10 +236,10 @@ index c2f6636..15a4620 100644
          "dash": dash_prepare.getConfigSegment(prepare_ctx),
          "firo": firo_prepare.getConfigSegment(prepare_ctx),
 diff --git a/basicswap/bin/run.py b/basicswap/bin/run.py
-index d6cb413..f5ba5ab 100644
+index c02056c..6b9854a 100644
 --- a/basicswap/bin/run.py
 +++ b/basicswap/bin/run.py
-@@ -197,7 +197,11 @@ def startXmrDaemon(node_dir, bin_dir, daemon_bin, opts=[]):
+@@ -220,7 +220,11 @@ def startXmrDaemon(node_dir, bin_dir, daemon_bin, opts=[]):
  
      datadir_path = os.path.expanduser(node_dir)
      config_filename = (
@@ -250,7 +252,7 @@ index d6cb413..f5ba5ab 100644
      )
      args = [
          daemon_path,
-@@ -436,7 +440,10 @@ def runClient(
+@@ -459,7 +463,10 @@ def runClient(
              except Exception as e:  # noqa: F841
                  logger.warning(f"Not starting unknown coin: {c}")
                  continue
@@ -263,7 +265,7 @@ index d6cb413..f5ba5ab 100644
                      swap_client.log.info(f"Starting {display_name} daemon")
                      filename: str = getCoreBinName(coin_id, v, c + "d")
 diff --git a/basicswap/chainparams.py b/basicswap/chainparams.py
-index 4426e9d..e291690 100644
+index 812411b..a290ef3 100644
 --- a/basicswap/chainparams.py
 +++ b/basicswap/chainparams.py
 @@ -15,6 +15,7 @@ from basicswap.interface.dcr.chainparams import params as dcr_params
@@ -274,7 +276,7 @@ index 4426e9d..e291690 100644
  from basicswap.interface.pivx.chainparams import params as pivx_params
  from basicswap.interface.dash.chainparams import params as dash_params
  from basicswap.interface.firo.chainparams import params as firo_params
-@@ -41,6 +42,7 @@ class Coins(IntEnum):
+@@ -40,6 +41,7 @@ class Coins(IntEnum):
      # ZANO = 16
      BCH = 17
      DOGE = 18
@@ -282,7 +284,7 @@ index 4426e9d..e291690 100644
  
  
  class Fiat(IntEnum):
-@@ -56,8 +58,11 @@ scriptless_coins = (
+@@ -55,8 +57,11 @@ scriptless_coins = (
      Coins.PART_ANON,
      Coins.FIRO,
      Coins.DOGE,
@@ -295,8 +297,8 @@ index 4426e9d..e291690 100644
  
  chainparams = {
      Coins.PART: part_params,
-@@ -73,6 +78,7 @@ chainparams = {
-     Coins.NAV: nav_params,
+@@ -71,6 +76,7 @@ chainparams = {
+     Coins.FIRO: firo_params,
      Coins.BCH: bch_params,
      Coins.DOGE: doge_params,
 +    Coins.ZEPH: zephyr_params,
@@ -304,7 +306,7 @@ index 4426e9d..e291690 100644
  
  name_map = {}
 diff --git a/basicswap/ui/page_settings.py b/basicswap/ui/page_settings.py
-index fe5f94e..c3c8339 100644
+index 6d75e1c..d5dacd6 100644
 --- a/basicswap/ui/page_settings.py
 +++ b/basicswap/ui/page_settings.py
 @@ -276,7 +276,9 @@ def page_settings(self, url_split, post_string):
@@ -318,8 +320,8 @@ index fe5f94e..c3c8339 100644
                          data["fee_priority"] = int(
                              get_data_entry(form_data, "fee_priority_" + name)
                          )
-@@ -466,7 +468,9 @@ def page_settings(self, url_split, post_string):
-                 "address_gap_limit": c.get("address_gap_limit", 50),
+@@ -488,7 +490,9 @@ def page_settings(self, url_split, post_string):
+                 ),
              }
          )
 -        if name in ("monero", "wownero"):

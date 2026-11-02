@@ -121,11 +121,13 @@ incident writeup, and the 2026-09-03 entries above for this revision.
 
 Revised 2026-10-06 for basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38): v0.19.0 adds XMRInterface.publishBLockTxs (Smart Buy pays several swaps' coin B locks in one `transfer` from the main wallet). That is a second fund-moving call on the main wallet-rpc connection with the same race publishBLockTx has, and it had no guard. It now calls _confirmMainWalletIdentity before its in-flight lookup and transfer, as publishBLockTx does. ZEPHInterface inherits it. ZanoInterface has no publishBLockTxs, so the engine never batches ZANO locks (sendXmrBidCoinBLockTx checks hasattr). `verify-xmr-wallet-split.py` section 15 is the proof. The diff below is regenerated; the other hunks are unchanged.
 
+Rebased 2026-10-29 onto basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385): context only. The `self._chain_synced_until = 0` reset upstream added to _openWallet sits next to one of this patch's hunks. The diff below is regenerated; the change it makes is the same.
+
 diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
-index 14465db..dc45f5a 100644
+index 075102a..018ce5b 100644
 --- a/basicswap/basicswap.py
 +++ b/basicswap/basicswap.py
-@@ -1030,6 +1030,25 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -1100,6 +1100,25 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                      "rpcpassword", ""
                  )
  
@@ -151,7 +153,7 @@ index 14465db..dc45f5a 100644
      def getXMRTrustedDaemon(self, coin, node_host: str) -> bool:
          coin = Coins(coin)  # Errors for invalid coin value
          chain_client_settings = self.getChainClientSettings(coin)
-@@ -5256,6 +5275,29 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -5313,6 +5332,29 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
              )  # All keys should be be derived from the Particl mnemonic
              return True  # TODO
          if c in self.xmr_based_coins:
@@ -182,10 +184,10 @@ index 14465db..dc45f5a 100644
              if expect_address is None:
                  self.log.warning(
 diff --git a/basicswap/interface/xmr/xmr.py b/basicswap/interface/xmr/xmr.py
-index edbd57e..2a245f9 100644
+index 31136b1..f6642c2 100644
 --- a/basicswap/interface/xmr/xmr.py
 +++ b/basicswap/interface/xmr/xmr.py
-@@ -324,6 +324,48 @@ class XMRInterface(CoinInterface):
+@@ -337,6 +337,48 @@ class XMRInterface(CoinInterface):
              except Exception:
                  pass
  
@@ -232,11 +234,11 @@ index edbd57e..2a245f9 100644
 +            )
 +
      def _openWallet(self, filename):
+         self._chain_synced_until = 0
          # PWNDA-PATCH-5: reachable without going through `openWallet`, so it
-         # selects too rather than trusting the caller to have done it.
-@@ -628,6 +670,17 @@ class XMRInterface(CoinInterface):
-             self.rpc_wallet("refresh")
+@@ -672,6 +714,17 @@ class XMRInterface(CoinInterface):
              self._log.debug(f"Refreshing {self.coin_name()} wallet")
+             self.rpc_wallet("refresh")
  
 +            # PWNDA-PATCH-8: openWallet() for an external main wallet only
 +            # CONFIRMS the address and caches it (PWNDA-PATCH-5) rather than
@@ -252,7 +254,7 @@ index edbd57e..2a245f9 100644
              Kbv = self.getPubkey(kbv)
              shared_addr: str = xmr_util.encode_address(Kbv, Kbs, self._addr_prefix)
  
-@@ -664,6 +717,14 @@ class XMRInterface(CoinInterface):
+@@ -784,6 +837,14 @@ class XMRInterface(CoinInterface):
              self.openWallet(self._wallet_filename)
              self.rpc_wallet("refresh")
  
@@ -267,7 +269,7 @@ index edbd57e..2a245f9 100644
              destinations = [
                  {
                      "amount": output_amount,
-@@ -945,6 +1006,12 @@ class XMRInterface(CoinInterface):
+@@ -1065,6 +1126,12 @@ class XMRInterface(CoinInterface):
                  }
                  if self._fee_priority > 0:
                      params["priority"] = self._fee_priority
@@ -280,7 +282,7 @@ index edbd57e..2a245f9 100644
                  rv = self.rpc_wallet("sweep_all", params)
                  if estimate_fee:
                      return {
-@@ -962,6 +1029,8 @@ class XMRInterface(CoinInterface):
+@@ -1082,6 +1149,8 @@ class XMRInterface(CoinInterface):
              }
              if self._fee_priority > 0:
                  params["priority"] = self._fee_priority

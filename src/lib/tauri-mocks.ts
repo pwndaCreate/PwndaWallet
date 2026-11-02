@@ -142,7 +142,7 @@
  *        (ticker-keyed OBJECT, the only endpoint with deposit_address),
  *        /json/walletbalances (ARRAY, no deposit_address, ticker NOT
  *        unique — the two are different shapes and the mock keeps them
- *        different), /json/network, /json/notifications,
+ *        different), /json/notifications,
  *        /json/active, /json/rateslist, /json/offers(/<id>),
  *        /json/sentoffers, /json/bids(/<id>[/states]), /json/sentbids,
  *        /json/rate, /json/rates, /json/validateamount and
@@ -4982,10 +4982,6 @@ function sidecarApi(method: "GET" | "POST", rawPath: unknown, body: any): unknow
       // returns. Answering with the object here made every balances consumer
       // look correct in the sandbox and empty in production.
       if (method === "GET" && tail.length === 0) return sidecarWalletBalances();
-      throw nf();
-    case "network":
-      if (method === "GET" && tail.length === 0)
-        return { num_peers: 14, num_sent_network_messages: 812, num_received_network_messages: 2_904, network_addr: "pwndaSandboxNetworkAddrXXXXXXXXXXXXX" };
       throw nf();
     case "notifications":
       if (method === "GET" && tail.length === 0) return [];

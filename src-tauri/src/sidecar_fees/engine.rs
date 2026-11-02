@@ -317,17 +317,38 @@ mod tests {
             if !line.contains("rv = True  # Remove from swaps_in_progress") {
                 continue;
             }
-            // Walk back to the nearest `state == BidStates.NAME` guard.
-            for back in 1..=4 {
-                let Some(prev) = i.checked_sub(back).map(|j| lines[j]) else { break };
-                if let Some(rest) = prev.split("state == BidStates.").nth(1) {
-                    let name: String =
-                        rest.chars().take_while(|c| c.is_ascii_uppercase() || *c == '_').collect();
-                    if !name.is_empty() {
-                        removed.push(name);
-                        break;
-                    }
-                }
+            // The state the bid ENDS in. v0.19.1 nests removals inside their
+            // state's branch (XMR_SWAP_FAILED_REFUNDED waits for a refund spend
+            // to confirm, XMR_SWAP_FAILED for a lock that may have landed), and
+            // sets the final state right after the removal on its success
+            // paths. The original "nearest guard within four lines" walk saw 4
+            // of v0.19.1's states and failed its own `>= 5` floor (2026-10-29).
+            //
+            // 1. A `setState(BidStates.NAME)` in the lines right after, at the
+            //    same indentation: that is the state the bid is left in.
+            // 2. Else the nearest `state == BidStates.NAME` guard ABOVE at a
+            //    shallower indentation: the branch this removal belongs to.
+            let indent = line.len() - line.trim_start().len();
+            let name_after = |s: &str, key: &str| -> Option<String> {
+                let rest = s.split(key).nth(1)?;
+                let n: String =
+                    rest.chars().take_while(|c| c.is_ascii_uppercase() || *c == '_').collect();
+                (!n.is_empty()).then_some(n)
+            };
+            let set_after = lines[i + 1..]
+                .iter()
+                .take(3)
+                .filter(|l| l.len() - l.trim_start().len() == indent)
+                .find_map(|l| name_after(l, "setState(BidStates."));
+            let guard = || {
+                lines[..i].iter().rev().take(120).find_map(|l| {
+                    (l.len() - l.trim_start().len() < indent)
+                        .then(|| name_after(l, "state == BidStates."))
+                        .flatten()
+                })
+            };
+            if let Some(name) = set_after.or_else(guard) {
+                removed.push(name);
             }
         }
         assert!(

@@ -1,0 +1,173 @@
+Grove PATCH-42: ZANO keeps up with the v0.19.1 engine's calls into XMR-family coins
+
+Found 2026-10-27 evaluating the bump to v0.19.1, with
+scripts/swap/audit-grove-signatures.py. Nothing had run yet; every fault
+below was in the would-be engine, none in a deployed one.
+
+WHAT WAS WRONG
+
+ZANO is in xmr_based_coins (PATCH-16) but ZanoInterface extends
+CoinInterface, not XMRInterface, so it inherits none of the methods v0.19.1
+started calling on every member of that set:
+
+1. unlockWallets passes encrypt_if_unencrypted= to every wallet coin's
+   unlockWallet (588d8693). ZanoInterface.unlockWallet raised
+
+       TypeError: ZanoInterface.unlockWallet() got an unexpected keyword argument 'encrypt_if_unencrypted'
+
+   unlockWallets re-raises, so a node with ZANO enabled never unlocked.
+
+2. The coin-B spend now goes through the daemon for xmr_based coins
+   (6b1e1327): sendBLockSpendTx builds with createBLockSpendTx, checks
+   getTxDepth, publishes with publishTx and classifies with
+   isTxDoubleSpendError; isBLockSpendConfirmed uses getTxDepthAndHeight.
+   ZanoInterface has none of them, so redeeming or refunding a Zano B lock
+   raised AttributeError at the moment the swap pays out.
+
+3. ensureWalletCanSend and multibid's fee reserve call estLockTxsFee and
+   estMaxLockAmount for xmr_based coins, so any offer or bid that locks ZANO
+   failed its balance check.
+
+4. BasicSwap.getTotalBalance was deleted (a0ca1622); the balance notifier
+   reads ci.getBalances(). PATCH-16's ZANO `getbalance` branch lived in
+   getTotalBalance, so Zano balance doorbells would have stopped silently.
+
+THE FIX
+
+1. unlockWallet accepts encrypt_if_unencrypted and ignores it: the Zano
+   wallet is the host's, its password is not the engine's to set.
+2. BasicSwap.pwndaDaemonTrackedBSpend(coin) is xmr_based_coins minus ZANO,
+   and the four v0.19.1 branches that key the new spend path on
+   xmr_based_coins ask it instead. ZANO keeps the path it settled mainnet
+   swaps on through v0.19.0 -- spendBLockTx publishes, findConfirmedTxnByHash
+   (PATCH-20) confirms -- rather than a new path no Zano wallet has run.
+3. estLockTxsFee is Zano's flat per-transaction fee (get_fee_rate, the fee
+   publishBLockTx pays) per lock; estMaxLockAmount is the unlocked balance
+   less that.
+4. getBalances returns (unlocked_balance, balance) from `getbalance`.
+
+Verification: scripts/swap/verify-zano-interface.py section 11 (the
+engine's unlockWallet keywords) and verify-paired-coin-sites.py Pair 5 (every
+method the engine calls on an xmr_based coin, on the spend path it routes
+ZANO down). Both fail on v0.19.1 + PATCH-1..41 without this patch.
+
+Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385), after PATCH-41.
+Marker: PWNDA-PATCH-42
+---
+diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
+index 076ac1f..bf61b83 100644
+--- a/basicswap/basicswap.py
++++ b/basicswap/basicswap.py
+@@ -14757,10 +14757,23 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+                 bid.bid_id, EventLogTypes.LOCK_TX_B_SPEND_TX_SEEN, "", cursor
+             )
+ 
++    def pwndaDaemonTrackedBSpend(self, coin_type) -> bool:
++        # PWNDA-PATCH-42: v0.19.1 (6b1e1327) spends and tracks a coin B lock
++        # of every xmr_based_coins member through the daemon: an unrelayed
++        # createBLockSpendTx, getTxDepth/getTxDepthAndHeight, publishTx and
++        # isTxDoubleSpendError. ZANO is in xmr_based_coins (PWNDA-PATCH-16)
++        # but ZanoInterface is not an XMRInterface and has none of those, so
++        # every Zano B-lock redeem or refund would raise AttributeError at the
++        # moment the swap pays out. ZANO keeps the path it settled mainnet
++        # swaps on through v0.19.0: spendBLockTx publishes, and
++        # findConfirmedTxnByHash (PWNDA-PATCH-20) confirms. Every v0.19.1
++        # branch that keys the new path on xmr_based_coins asks this instead.
++        return coin_type in self.xmr_based_coins and coin_type != Coins.ZANO
++
+     def isBLockSpendConfirmed(self, ci_to, bid, spend_action, cursor) -> bool:
+         spend_txid: bytes = bid.xmr_b_lock_tx.spend_txid
+         spend_tx = bid.getTxnByTxid(spend_txid)
+-        if ci_to.coin_type() not in self.xmr_based_coins:
++        if not self.pwndaDaemonTrackedBSpend(ci_to.coin_type()):  # PWNDA-PATCH-42
+             found = ci_to.findConfirmedTxnByHash(spend_txid.hex())
+             if found is None:
+                 return False
+@@ -14803,7 +14816,7 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+     def sendBLockSpendTx(
+         self, ci_to, bid, tx_type, cursor, *args, **kwargs
+     ) -> tuple[bytes, bool]:
+-        if ci_to.coin_type() not in self.xmr_based_coins:
++        if not self.pwndaDaemonTrackedBSpend(ci_to.coin_type()):  # PWNDA-PATCH-42
+             return ci_to.spendBLockTx(*args, **kwargs), True
+         spend_tx = bid.txns.get(tx_type)
+         if spend_tx is None:
+@@ -14859,7 +14872,7 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+             bid.xmr_b_lock_tx
+             and bid.xmr_b_lock_tx.spend_txid
+             and (
+-                coin_to not in self.xmr_based_coins
++                not self.pwndaDaemonTrackedBSpend(coin_to)  # PWNDA-PATCH-42
+                 or bid.state
+                 in (
+                     BidStates.SWAP_COMPLETED,
+@@ -15003,7 +15016,9 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+         if bid.xmr_b_lock_tx:
+             bid.xmr_b_lock_tx.setState(TxStates.TX_REDEEMED)
+ 
+-        if not is_redeem_address_owned and coin_to not in self.xmr_based_coins:
++        if not is_redeem_address_owned and not self.pwndaDaemonTrackedBSpend(
++            coin_to
++        ):  # PWNDA-PATCH-42
+             # The spend won't be seen in the wallet, there is nothing to wait for
+             if using_mercy:
+                 bid.setState(BidStates.XMR_SWAP_FAILED_SWIPED_USED_MERCY)
+diff --git a/basicswap/interface/zano/zano.py b/basicswap/interface/zano/zano.py
+index 6722db1..6873715 100644
+--- a/basicswap/interface/zano/zano.py
++++ b/basicswap/interface/zano/zano.py
+@@ -1658,6 +1658,34 @@ class ZanoInterface(CoinInterface):
+             balance_info = self.rpc_wallet("getbalance")
+             return balance_info.get("unlocked_balance", 0)
+ 
++    def getBalances(self) -> tuple[int, int]:
++        # PWNDA-PATCH-42: v0.19.1 deleted BasicSwap.getTotalBalance (a0ca1622);
++        # the balance-change notifier reads (unlocked, total) from here. The
++        # ZANO `getbalance` branch PWNDA-PATCH-16 carried in getTotalBalance
++        # moved here with it. Without this, Zano balance doorbells stop silently.
++        with self._mx_wallet:
++            balance_info = self.rpc_wallet("getbalance")
++        return (
++            balance_info.get("unlocked_balance", 0),
++            balance_info.get("balance", 0),
++        )
++
++    def estLockTxsFee(self, amount: int, num_locks: int) -> int:
++        # PWNDA-PATCH-42: v0.19.1's ensureWalletCanSend and multibid's fee
++        # reserve call this for every xmr_based_coins member; without it any
++        # offer or bid where this node locks ZANO failed its balance check.
++        # Zano charges a flat fee per transaction, not per input, so XMR's
++        # input-count model does not apply: one get_fee_rate() fee per lock,
++        # the same fee publishBLockTx pays.
++        return self.make_int(self.get_fee_rate()[0]) * max(1, num_locks)
++
++    def estMaxLockAmount(self, num_locks: int) -> int:
++        # PWNDA-PATCH-42: largest total of num_locks coin B locks the unlocked
++        # balance covers after estLockTxsFee (multibid's FeeReserve.fits).
++        return max(
++            0, self.getSpendableBalance() - self.estLockTxsFee(0, num_locks)
++        )
++
+     def changeWalletPassword(
+         self, old_password, new_password, check_seed_if_encrypt: bool = True
+     ):
+@@ -1670,7 +1698,18 @@ class ZanoInterface(CoinInterface):
+             "changeWalletPassword is not supported for Zano wallets over this RPC surface"
+         )
+ 
+-    def unlockWallet(self, password: str, check_seed: bool = True) -> None:
++    def unlockWallet(
++        self,
++        password: str,
++        check_seed: bool = True,
++        encrypt_if_unencrypted: bool = False,
++    ) -> None:
++        # PWNDA-PATCH-42: v0.19.1's unlockWallets passes encrypt_if_unencrypted
++        # to every wallet coin (588d8693). Without the parameter this raised
++        # TypeError, unlockWallets re-raised, and a node with ZANO enabled
++        # never unlocked. Accepted and ignored: the Zano wallet is the host's,
++        # its password is not the engine's to set, and changeWalletPassword
++        # is not available over this RPC surface (see above).
+         self._log.info("unlockWallet - {}".format(self.ticker()))
+         self._wallet_password = password
+         # PWNDA-PATCH-35: the node's start -- see _cacheMainWalletIdentityIfUnset.

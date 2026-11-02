@@ -45,11 +45,13 @@ Rebased 2026-09-17 onto basicswap v0.18.9 (5471e609b9fbcba1a528dac60e2e06fc2f1a8
 
 Rebased 2026-10-06 onto basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38), and FIXED. Context: upstream added `est_tx_input_vsize` and `supports_add_inputs` next to watch_blocks_for_scripts. Fix: the fundSCLockTx override now takes `cursor` and `prevouts` and passes both to fundTx. The engine has called fundSCLockTx(..., bid_id=, cursor=) since v0.18.7 (8699f135) and adds prevouts= at v0.19.0. This override never took either, so from v0.18.7 on every BCH chain-A lock raised `TypeError: BCHInterface.fundSCLockTx() got an unexpected keyword argument 'cursor'` in acceptXmrBid, before anything was funded. Found 2026-10-06 by a signature audit and reproduced on a copy of the deployed 0.18.9+p37 runtime; `verify-bch-electrum.py` now calls it the way the engine does. The diff below is regenerated.
 
+Rebased 2026-10-29 onto basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385). Upstream added its own cashaddr-aware BCHInterface.getDestForAddress (9eb90fc2, "pay swap destinations as the script their address means"), dispatching P2PKH / P2SH20 / P2SH32 on the address version. This patch's override, which did the same, is removed: kept, it would have silently replaced upstream's (pyflakes: `redefinition of unused 'getDestForAddress'`). The comment in getPrivateKey that referred to it now names upstream's. Other context: upstream's DEFAULT_MAX_ELECTRUM_SERVERS and prepare-module lines. The diff below is regenerated.
+
 diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
-index 19b29a1..4570d01 100644
+index 04782d2..ce02b5e 100644
 --- a/basicswap/basicswap.py
 +++ b/basicswap/basicswap.py
-@@ -1322,7 +1322,23 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -1398,7 +1398,23 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
          elif coin == Coins.BCH:
              from .interface.bch.bch import BCHInterface
  
@@ -75,11 +77,11 @@ index 19b29a1..4570d01 100644
              from .interface.ltc.ltc import LTCInterface, LTCInterfaceMWEB
  
 diff --git a/basicswap/bin/prepare.py b/basicswap/bin/prepare.py
-index 78de4bc..233df9b 100644
+index 3b7b3cc..1d83b3a 100644
 --- a/basicswap/bin/prepare.py
 +++ b/basicswap/bin/prepare.py
-@@ -1576,11 +1576,24 @@ def main():
-         "navcoin": nav_prepare.getConfigSegment(prepare_ctx),
+@@ -1767,11 +1767,24 @@ def main():
+         "firo": firo_prepare.getConfigSegment(prepare_ctx),
          "bitcoincash": bch_prepare.getConfigSegment(prepare_ctx),
          "dogecoin": doge_prepare.getConfigSegment(prepare_ctx),
 +        # PWNDA-PATCH-16: this is the dict `basicswap-prepare` writes into
@@ -104,7 +106,7 @@ index 78de4bc..233df9b 100644
  
      for coin_name, coin_prefix in electrum_supported_coins.items():
 diff --git a/basicswap/interface/bch/bch.py b/basicswap/interface/bch/bch.py
-index 1127185..ff8a3a9 100644
+index 076f2cc..8bc1027 100644
 --- a/basicswap/interface/bch/bch.py
 +++ b/basicswap/interface/bch/bch.py
 @@ -5,7 +5,7 @@
@@ -207,49 +209,7 @@ index 1127185..ff8a3a9 100644
          self._log.debug("Refreshing keypool.")
  
          # Use up current keypool
-@@ -161,6 +202,41 @@ class BCHInterface(BTCInterface):
-     def decodeSegwitAddress(self, addr):
-         raise ValueError("Segwit not supported")
- 
-+    def getDestForAddress(self, address: str) -> bytes:
-+        # PWNDA-PATCH-18: btc.py's INHERITED getDestForAddress tries its own
-+        # bech32 prefix check first (address.startswith(hrp + "1")) and
-+        # otherwise falls back to the free decodeAddress() base58 function
-+        # (basicswap.util.address, module-level -- NOT self.decodeAddress(),
-+        # the cashaddr-aware override just above). Both paths are wrong for
-+        # BCH: chainparams' "hrp" entry ("bitcoincash"/"bchtest"/"bchreg") is
-+        # the CashAddr PREFIX, not a bech32 human-readable part, so no real
-+        # cashaddr ("bitcoincash:qxxx...", colon-separated) ever starts with
-+        # "bitcoincash1" (bech32's own separator); and b58decode() returns
-+        # None on the literal ":" (not a base58 character), which the
-+        # fallback then crashes on: `addr_data[0]` on None ->
-+        # `TypeError: 'NoneType' object is not subscriptable`.
-+        #
-+        # This closes that gap generically (this file's other overrides
-+        # above -- importWatchOnlyAddress, createRawFundedTransaction's
-+        # electrum branch -- worked around it locally per call site rather
-+        # than fix the root cause, which left it live for every OTHER
-+        # caller). One confirmed example: btc.py's own
-+        # _getLockTxHeightElectrum (which BCH's getLockTxHeight, below,
-+        # delegates to in electrum mode) calls self.getDestForAddress(
-+        # dest_address) in its find_index branch -- and dest_address there
-+        # is frequently the COVENANT's own P2SH lock address, not a wallet
-+        # P2PKH one (basicswap.py calls
-+        # ci_from.getLockTxHeight(..., ci_from.getSCLockScriptAddress(...))
-+        # for chain-A watches), so this dispatches on the CashAddr's own
-+        # decoded version rather than assuming P2PKH -- reusing
-+        # getDestForScriptHash (below) for the P2SH branch rather than
-+        # duplicating its 20-vs-32-byte dispatch a second time.
-+        decoded = Address.from_string(address)
-+        payload = bytes(decoded.payload)
-+        if decoded.version.startswith("P2PKH"):
-+            return self.getScriptForPubkeyHash(payload)
-+        return self.getDestForScriptHash(payload)
-+
-     def getSCLockScriptAddress(self, lock_script: bytes) -> str:
-         lock_tx_dest = self.getScriptDest(lock_script)
-         address = self.encodeScriptDest(lock_tx_dest)
-@@ -174,8 +250,42 @@ class BCHInterface(BTCInterface):
+@@ -186,8 +227,42 @@ class BCHInterface(BTCInterface):
          return address
  
      def importWatchOnlyAddress(self, address: str, label: str):
@@ -292,7 +252,7 @@ index 1127185..ff8a3a9 100644
      def createRawFundedTransaction(
          self,
          addr_to: str | bytes,
-@@ -184,6 +294,36 @@ class BCHInterface(BTCInterface):
+@@ -196,6 +271,36 @@ class BCHInterface(BTCInterface):
          lock_unspents: bool = True,
          feerate: int = None,
      ) -> str:
@@ -329,7 +289,7 @@ index 1127185..ff8a3a9 100644
  
          if isinstance(addr_to, bytes):
              # addr_to is script_pubkey
-@@ -276,6 +416,12 @@ class BCHInterface(BTCInterface):
+@@ -294,6 +399,12 @@ class BCHInterface(BTCInterface):
          return lock_tx_vout, actual_value
  
      def findConfirmedTxnByHash(self, txid_hex: str):
@@ -341,8 +301,8 @@ index 1127185..ff8a3a9 100644
 +            return self._findConfirmedTxnByHashElectrum(txid_hex)
          # Only works for wallet txns
          try:
-             rv = self.rpc("gettransaction", [txid_hex])
-@@ -299,6 +445,13 @@ class BCHInterface(BTCInterface):
+             rv = self.rpc_wallet("gettransaction", [txid_hex])
+@@ -317,6 +428,13 @@ class BCHInterface(BTCInterface):
          vout: int = -1,
          return_invalid_txids: bool = False,
      ) -> dict | None:
@@ -356,7 +316,7 @@ index 1127185..ff8a3a9 100644
          # Currently, for BCH, importing the watchonly address only works if rescanblockchain is run on every iteration
          if txid is None:
              self._log.debug("TODO: getLockTxHeight")
-@@ -469,6 +622,67 @@ class BCHInterface(BTCInterface):
+@@ -492,6 +610,67 @@ class BCHInterface(BTCInterface):
              ]
          )
  
@@ -424,7 +384,7 @@ index 1127185..ff8a3a9 100644
      def createSCLockTx(
          self, value: int, script: bytearray, vkbv: bytes = None
      ) -> bytes:
-@@ -718,6 +932,167 @@ class BCHInterface(BTCInterface):
+@@ -741,6 +920,169 @@ class BCHInterface(BTCInterface):
      def setTxSignature(self, tx_bytes: bytes, stack) -> bytes:
          return tx_bytes
  
@@ -542,8 +502,10 @@ index 1127185..ff8a3a9 100644
 +                # btc.py's own version. BTCInterface.addressToScripthash ->
 +                # getDestForAddress calls the MODULE-LEVEL (base58-only)
 +                # decodeAddress() from basicswap.util.address -- before the
-+                # override above, this was provably wrong for a cashaddr
-+                # string; it is fixed now, so this fallback is available
++                # cashaddr-aware getDestForAddress above (upstream's own since
++                # v0.19.1, 9eb90fc2; PWNDA-PATCH-18 carried one before that),
++                # this was provably wrong for a cashaddr string; it is fixed
++                # now, so this fallback is available
 +                # too, but keeping the direct import-address-then-fail path
 +                # here matches btc.py's own ordering (scripthash lookup is
 +                # the LAST resort there too) without adding a second
@@ -592,7 +554,7 @@ index 1127185..ff8a3a9 100644
      def extractScriptLockScriptValuesFromScriptSig(self, script_bytes):
          signature, nb = decodePushData(script_bytes, 0)
          if nb == len(script_bytes):
-@@ -1194,6 +1569,19 @@ class BCHInterface(BTCInterface):
+@@ -1217,6 +1559,19 @@ class BCHInterface(BTCInterface):
          return spend_tx.vin[0].nSequence == 0 and signature is not None
  
      def isTxExistsError(self, err_str: str) -> bool:
@@ -613,10 +575,10 @@ index 1127185..ff8a3a9 100644
  
      def lockNonSegwitPrevouts(self) -> None:
 diff --git a/basicswap/interface/electrumx.py b/basicswap/interface/electrumx.py
-index a2dd0ce..2f84810 100644
+index cd8e7eb..4988f07 100644
 --- a/basicswap/interface/electrumx.py
 +++ b/basicswap/interface/electrumx.py
-@@ -111,11 +111,50 @@ DEFAULT_ELECTRUM_SERVERS = {
+@@ -143,11 +143,50 @@ DEFAULT_ELECTRUM_SERVERS = {
          {"host": "electrum-ltc.petrkr.net", "port": 60002, "ssl": True},
          {"host": "electrum.jochen-hoenicke.de", "port": 50004, "ssl": True},
      ],
@@ -666,8 +628,8 @@ index a2dd0ce..2f84810 100644
 +    "bitcoincash": [],
  }
  
- 
-@@ -584,6 +623,43 @@ def scripthash_from_address(address, network_params):
+ DEFAULT_MAX_ELECTRUM_SERVERS = 2
+@@ -679,6 +718,43 @@ def scripthash_from_address(address, network_params):
          OP_EQUAL,
      )
  
@@ -712,10 +674,10 @@ index a2dd0ce..2f84810 100644
          addr_data = decodeAddress(address)
          addr_type = addr_data[0]
 diff --git a/basicswap/wallet_manager.py b/basicswap/wallet_manager.py
-index 69f6eb2..d6519be 100644
+index c25c33b..9237a55 100644
 --- a/basicswap/wallet_manager.py
 +++ b/basicswap/wallet_manager.py
-@@ -37,11 +37,15 @@ _AEAD_MAC_LEN = 16
+@@ -38,11 +38,15 @@ _AEAD_MAC_LEN = 16
  
  class WalletManager:
  
