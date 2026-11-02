@@ -1,3 +1,5 @@
+// Dev-only, and before anything that loads React: see src/lib/devConsoleTaskGuard.ts.
+import "../src/lib/devConsoleTaskGuard";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { LiteApp } from "./LiteApp";

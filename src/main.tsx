@@ -1,4 +1,8 @@
-// MUST be the first import. As a side-effect, `./lib/tauri` installs the
+// Dev-only, and before anything that loads React: React's development build
+// reads `console.createTask` once, at import. See lib/devConsoleTaskGuard.ts
+// (a renderer crash inside it, 2026-10-18). Touches only `console`.
+import "./lib/devConsoleTaskGuard";
+// MUST be the first import after that one. As a side-effect, `./lib/tauri` installs the
 // Claude-sandbox invoke + window.fetch shims. ethers `JsonRpcProvider`s probe
 // the network (`eth_chainId`) at construction time, which happens while App's
 // module graph loads — so the shims must be in place *before* `./App` is

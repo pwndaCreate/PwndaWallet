@@ -44,6 +44,12 @@ mod mem_pressure;
 // Windows-only. See mem_guard.rs + the 2026-06-02 RAM-crash post-mortem.
 mod mem_guard;
 
+// WebView2 process-failure recovery — reloads a window whose renderer died
+// (wry registers no ProcessFailed handler, mem_guard's reload needs a live
+// renderer, and the main window's only drag region is DOM). Windows-only.
+// See webview_recovery.rs + the 2026-10-18 renderer crashes in the vault log.
+mod webview_recovery;
+
 // Process-wide Tauri-event emit meter — dev diagnostics, always compiled.
 // Counts every app.emit by event name so a native-memory leak hunt can see
 // WHICH event stream is flooding the WebView2 IPC layer (surfaced in
@@ -167,6 +173,11 @@ pub fn run() {
             // Disable with PWNDA_MEM_GUARD=0, tune with PWNDA_MEM_GUARD_MB.
             // Windows-only no-op elsewhere. See mem_guard.rs.
             mem_guard::attach(app.handle());
+
+            // A renderer that DIES (Chromium crash, not a leak) leaves a blank
+            // window nothing else can revive; reload it from the browser
+            // process and record why. Disable with PWNDA_WEBVIEW_RECOVERY=0.
+            webview_recovery::attach(app.handle());
 
             // Background wallet-rpc sidecar updater. Two tiers: an offline
             // reconcile against the payload this installer shipped (which is
