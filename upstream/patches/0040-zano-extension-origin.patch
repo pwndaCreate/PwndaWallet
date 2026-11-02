@@ -1,0 +1,70 @@
+Grove PATCH-40: the engine's Zano client sends the extension Origin v2.2.3 requires
+
+Found 2026-10-15 tracing why ZANO parked at every swap-node start since
+2026-10-07.
+
+WHAT WAS WRONG
+
+Zano v2.2.3 (upstream f2b0a59a, "added extension id validation") runs
+extension_http_origin_verifier::is_valid_request BEFORE the JWT check in
+wallet_rpc_server::auth_http_request: a request whose Origin header is not
+exactly "chrome-extension://akcgnllhhhkcpmlenfpicmcpgfpindlb" is answered 401.
+It returns before the try block that logs "Invalid JWT token", so the wallet's
+log shows nothing. Both Pwnda sidecar binaries (Main and the patched scratch
+build) moved to v2.2.3.601 on 2026-10-01, and from then on every call this
+client made (PATCH-15's callrpc_zano) was a 401.
+
+Reproduced against the real scratch binary with a throwaway wallet: 150+
+getaddress calls, every one HTTP 401, the wallet otherwise healthy and synced.
+The same request with the Origin header: HTTP 200 on the first authenticated
+call, 1.1 s after spawn.
+
+THE FIX
+
+callrpc_zano sends Origin: ZANO_EXTENSION_ORIGIN. A 2.2.1 wallet ignores the
+header, so this is version-independent, unlike the spawn-time alternative
+(--unsecure-disable-extension-id-check), which a 2.2.1 binary does not know.
+The value must equal src-tauri/src/zano_rpc.rs::ZANO_EXTENSION_ORIGIN, which
+the app's own client sends; scripts/swap/verify-node-stop-and-zano-origin.py
+section A checks both. The 401 message names the Origin as a cause and keeps
+its "rejected the JWT (401)" prefix, which PATCH-25's auth-failfast and the
+app's frontend match on.
+
+Applies to: basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38), after PATCH-39.
+Marker: PWNDA-PATCH-40
+
+diff --git a/basicswap/interface/zano/rpc.py b/basicswap/interface/zano/rpc.py
+index dc08bde..fc4ff4f 100644
+--- a/basicswap/interface/zano/rpc.py
++++ b/basicswap/interface/zano/rpc.py
+@@ -40,6 +40,12 @@ import time
+ # src-tauri/src/zano_rpc.rs::ZANO_ACCESS_TOKEN_HEADER exactly.
+ ZANO_ACCESS_TOKEN_HEADER = "Zano-Access-Token"
+ 
++# PWNDA-PATCH-40: the Origin every wallet-rpc request must carry since Zano v2.2.3.
++# Upstream f2b0a59a ("added extension id validation") checks it BEFORE the JWT and
++# answers 401 to anything else, without logging. A 2.2.1 wallet ignores it. Must match
++# src-tauri/src/zano_rpc.rs::ZANO_EXTENSION_ORIGIN exactly.
++ZANO_EXTENSION_ORIGIN = "chrome-extension://akcgnllhhhkcpmlenfpicmcpgfpindlb"
++
+ # Token lifetime. Short-lived per upstream's own guidance; upstream additionally tracks
+ # salts for an hour, so replay is blocked even inside this window (see build_jwt below).
+ _JWT_TTL_SECONDS = 60
+@@ -127,6 +133,7 @@ def callrpc_zano(
+                 headers={
+                     "Content-Type": "application/json",
+                     ZANO_ACCESS_TOKEN_HEADER: token,
++                    "Origin": ZANO_EXTENSION_ORIGIN,
+                 },
+             )
+             resp = conn.getresponse()
+@@ -142,7 +149,8 @@ def callrpc_zano(
+         # salt, or a body-hash mismatch) -- a bug in this client/config, not a
+         # user-facing condition. Mirrors zano_rpc.rs::do_rpc_call_jwt's explicit branch.
+         raise ValueError(
+-            f"{tag}Zano RPC rejected the JWT (401) -- secret/salt/body-hash mismatch"
++            f"{tag}Zano RPC rejected the JWT (401) -- extension Origin or "
++            "secret/salt/body-hash mismatch"
+         )
+     if status != 200:
+         raise ValueError(f"{tag}RPC Server Error: HTTP {status}: {raw!r}")

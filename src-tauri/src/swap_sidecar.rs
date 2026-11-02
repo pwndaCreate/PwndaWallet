@@ -292,6 +292,10 @@ pub const DENIED_ENDPOINTS: &[&str] = &[
     // could reach it could hand the engine a wallet of the attacker's
     // choosing, which is strictly worse than reading one.
     "pwndasetaccountkey",
+    // PWNDA-PATCH-41: stops the node. Only the Rust exit/stop ladder calls it,
+    // with its own client; the renderer stops the node through
+    // `swap_sidecar_stop`, never through the API proxy.
+    "pwndashutdown",
 ];
 
 // =========================================================================
@@ -2565,6 +2569,33 @@ pub trait LadderActions {
     fn wait(&self, ms: u64) -> impl std::future::Future<Output = ()>;
 }
 
+/// Where a running ladder records each step as it STARTS.
+pub(crate) type LadderProgress = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+tokio::task_local! {
+    /// Set by a caller that may cancel the ladder (the app-exit path wraps it in
+    /// a `timeout`). The ladder's own `notes` live in its future and are dropped
+    /// with it on cancellation: every exit from 2026-09-30 to 2026-10-15 logged
+    /// only "exit ladder hit its 12000 ms budget", with no way to tell WHICH step
+    /// stalled (it was the graceful request's page render, found by timing it by
+    /// hand). The caller keeps a handle to this and reads it after a timeout.
+    ///
+    /// Task-local rather than a static so concurrent ladders (the test suite
+    /// runs several) cannot clear or interleave each other's record; a ladder
+    /// with no scope set records nothing.
+    pub(crate) static LADDER_PROGRESS: LadderProgress;
+}
+
+fn ladder_progress(started: std::time::Instant, step: &str) {
+    let _ = LADDER_PROGRESS.try_with(|p| {
+        if let Ok(mut g) = p.lock() {
+            if g.len() < 32 {
+                g.push(format!("{step} at +{:.1}s", started.elapsed().as_secs_f64()));
+            }
+        }
+    });
+}
+
 /// Execute the shutdown ladder. **This function is the definition of the
 /// order**; nothing else in this module may stop a daemon or the parent.
 ///
@@ -2584,6 +2615,7 @@ pub async fn run_shutdown_ladder<A: LadderActions>(
     // spent it — the aggregate was the only number anyone had. A ladder that
     // cannot be attributed cannot be optimised, so it now reports itself.
     let ladder_started = std::time::Instant::now();
+    ladder_progress(ladder_started, "graceful");
     let mut step_started = ladder_started;
     let lap = |notes: &mut Vec<String>, step: &str, started: &mut std::time::Instant| {
         let ms = started.elapsed().as_millis();
@@ -2601,6 +2633,7 @@ pub async fn run_shutdown_ladder<A: LadderActions>(
         notes.push(format!("graceful shutdown request failed: {}", e));
     }
     lap(&mut notes, "graceful", &mut step_started);
+    ladder_progress(ladder_started, "bounded wait");
 
     // ── (b) bounded wait ────────────────────────────────────────────
     steps.push(LadderStep::BoundedWait);
@@ -2630,6 +2663,7 @@ pub async fn run_shutdown_ladder<A: LadderActions>(
                     early_sent = true;
                     steps.push(LadderStep::StopChainDaemonsEarly);
         lap(&mut notes, "early daemon stop (entered after)", &mut step_started);
+                    ladder_progress(ladder_started, "early daemon stop");
                     match actions.stop_chain_daemons().await {
                         Ok(n) => early_stopped = n,
                         Err(e) => notes.push(format!("early chain-daemon graceful stop failed: {}", e)),
@@ -2650,6 +2684,7 @@ pub async fn run_shutdown_ladder<A: LadderActions>(
     // ── (c) chain daemons via their OWN RPCs, never TerminateProcess ─
     steps.push(LadderStep::StopChainDaemons);
     lap(&mut notes, "daemon stop (entered after)", &mut step_started);
+    ladder_progress(ladder_started, "daemon stop");
     let daemons_stopped = match actions.stop_chain_daemons().await {
         Ok(n) => n.max(early_stopped),
         Err(e) => {
@@ -2661,6 +2696,7 @@ pub async fn run_shutdown_ladder<A: LadderActions>(
     // ── (d) terminate the parent LAST ───────────────────────────────
     steps.push(LadderStep::TerminateParent);
     lap(&mut notes, "terminate (entered after)", &mut step_started);
+    ladder_progress(ladder_started, "terminate");
     if let Err(e) = actions.terminate_parent().await {
         notes.push(format!("terminating python parent failed: {}", e));
     }
@@ -2920,6 +2956,54 @@ pub fn cookie_pairs_from<'a>(values: impl Iterator<Item = &'a str>) -> String {
 /// renders `header.html`, which is the only template that carries the token.
 const SHUTDOWN_TOKEN_PAGE: &str = "offers";
 
+/// `POST /json/pwndashutdown` (PWNDA-PATCH-41) budget. The engine's
+/// `stopRunning` waits at most 5 s for its DB lock and then stops anyway, so a
+/// healthy node answers inside this even mid-swap.
+const JSON_SHUTDOWN_TIMEOUT_MS: u64 = 7_000;
+
+/// What the JSON shutdown attempt told us.
+#[derive(Debug, PartialEq)]
+enum JsonShutdown {
+    /// The node acknowledged and is stopping.
+    Stopping,
+    /// This engine has no `pwndashutdown` (pre-PATCH-41 answers `js_404`'s
+    /// `{"Error": "path unknown"}`, with HTTP 200): use the page token.
+    Unsupported,
+}
+
+/// Pure: classify the JSON shutdown's answer. `stopping` must be literally
+/// `true`; anything else, including an error body on HTTP 200, falls back.
+fn classify_json_shutdown(status: u16, body: &str) -> JsonShutdown {
+    let stopping = (200..300).contains(&status)
+        && serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("stopping").and_then(|s| s.as_bool()))
+            == Some(true);
+    if stopping {
+        JsonShutdown::Stopping
+    } else {
+        JsonShutdown::Unsupported
+    }
+}
+
+/// Stop the node over HTTP.
+///
+/// # JSON first (2026-10-15)
+///
+/// The page-token route below renders an HTML page to mint the token, and a
+/// render waits behind the node's main loop. With an XMR bid active,
+/// `checkBidState` closes and reopens the Monero wallet every cycle, and pages
+/// were measured at 11-18 s in that window while `/json/*` answered in under
+/// 20 ms. The first render of a cold `/offers` took 13.5 s. The exit ladder
+/// has [`EXIT_LADDER_BUDGET_MS`] in total, so the render ate it, the ladder
+/// was cancelled before any daemon stop, and the whole tree (python, particld,
+/// wallet-rpcs) outlived the wallet at every exit since at least 2026-09-30:
+/// the log says only "exit ladder hit its 12000 ms budget". The next start
+/// then reconciled an orphan and started particld after an unclean stop.
+///
+/// `/json/pwndashutdown` does what `page_shutdown` does without the render.
+/// An engine without it answers `js_404`, and the page-token route runs as
+/// before. A connection refused ends here: there is nothing to stop.
 pub async fn graceful_shutdown_via_http(port: u16, password: &str) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -2930,6 +3014,32 @@ pub async fn graceful_shutdown_via_http(port: u16, password: &str) -> Result<(),
         .build()
         .map_err(|e| format!("http client build failed: {}", e))?;
     let auth = basic_auth_header(password);
+
+    match client
+        .post(format!("http://127.0.0.1:{}/json/pwndashutdown", port))
+        .header("Authorization", &auth)
+        .header("Content-Type", "application/json")
+        .body("{}")
+        .timeout(std::time::Duration::from_millis(JSON_SHUTDOWN_TIMEOUT_MS))
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            if classify_json_shutdown(status, &body) == JsonShutdown::Stopping {
+                return Ok(());
+            }
+        }
+        Err(e) if e.is_connect() => {
+            return Err(format!("could not reach the node to shut it down: {}", e));
+        }
+        // A timeout or a dropped connection: the node may be stopping already
+        // (stopRunning can close the server under the request). Fall through to
+        // the page route rather than declare failure; it fails fast if so.
+        Err(_) => {}
+    }
+
     let cookie = login_for_session(&client, port, password).await?;
 
     let index = client
@@ -8822,10 +8932,12 @@ pub fn on_exit_requested(app: &AppHandle) {
     //
     // Reached only when `should_run_exit_ladder` said there is something to
     // stop, so a wallet with no swap node closes exactly as fast as before.
+    let progress: LadderProgress = Default::default();
+    let progress_in = progress.clone();
     let outcome = tauri::async_runtime::block_on(async move {
         tokio::time::timeout(
             std::time::Duration::from_millis(EXIT_LADDER_BUDGET_MS),
-            stop_node_core(
+            LADDER_PROGRESS.scope(progress_in, stop_node_core(
                 port,
                 &password,
                 pid,
@@ -8837,7 +8949,7 @@ pub fn on_exit_requested(app: &AppHandle) {
                     max_wait_ms: EXIT_PARENT_WAIT_MS,
                     poll_ms: 200, finalised_grace_ms: LADDER_FINALISED_GRACE_MS,
                 },
-            ),
+            )),
         )
         .await
     });
@@ -8865,8 +8977,9 @@ pub fn on_exit_requested(app: &AppHandle) {
             app,
             &format!(
                 "exit ladder hit its {} ms budget — pidfile kept; the next launch will \
-                 reconcile whatever is left",
-                EXIT_LADDER_BUDGET_MS
+                 reconcile whatever is left. Steps started: {:?}",
+                EXIT_LADDER_BUDGET_MS,
+                progress.lock().map(|g| g.clone()).unwrap_or_default()
             ),
         ),
     }
@@ -22466,5 +22579,134 @@ mod zano_engine_daemon_tests {
             start[..spawn].contains("MAIN_DAEMON_ADDRESS"),
             "Main must record its daemon before it spawns, or the swap node cannot follow it"
         );
+    }
+}
+
+/// 2026-10-15: the exit ladder's graceful step rendered an HTML page to mint a
+/// shutdown token, and a render waits behind the node's main loop (11-18 s with
+/// an XMR bid active), so every exit ran out of its 12 s and orphaned the tree.
+/// These drive the REAL `graceful_shutdown_via_http` against a socket and read
+/// which requests it made.
+#[cfg(test)]
+mod graceful_json_shutdown_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Serve `n` requests, answering each by request line; return the request
+    /// lines seen, in order.
+    async fn stub_node(
+        n: usize,
+        answer: fn(&str) -> (u16, &'static str),
+    ) -> (u16, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..n {
+                let Ok(Ok((mut sock, _))) = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    listener.accept(),
+                )
+                .await
+                else {
+                    break;
+                };
+                let mut buf = vec![0u8; 8192];
+                let mut got = Vec::new();
+                loop {
+                    let k = sock.read(&mut buf).await.unwrap_or(0);
+                    got.extend_from_slice(&buf[..k]);
+                    if k == 0 || got.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&got).to_string();
+                let line = text.lines().next().unwrap_or("").to_string();
+                let (status, body) = answer(&line);
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                seen.push(line);
+            }
+            seen
+        });
+        (port, h)
+    }
+
+    #[tokio::test]
+    async fn a_patched_engine_is_stopped_over_json_without_logging_in() {
+        let (port, h) = stub_node(1, |_| (200, r#"{"stopping": true}"#)).await;
+        let r = graceful_shutdown_via_http(port, "pw").await;
+        assert!(r.is_ok(), "{r:?}");
+        let seen = h.await.unwrap();
+        assert_eq!(seen.len(), 1, "one request, no login and no page render: {seen:?}");
+        assert!(seen[0].starts_with("POST /json/pwndashutdown "), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn an_engine_without_patch_41_falls_back_to_the_page_token() {
+        // Pre-PATCH-41 answers js_404 with HTTP 200; the next request must be
+        // the old route's login, not a declared success.
+        let (port, h) = stub_node(2, |line| {
+            if line.contains("/json/pwndashutdown") {
+                (200, r#"{"Error": "path unknown"}"#)
+            } else {
+                (401, "{}")
+            }
+        })
+        .await;
+        let r = graceful_shutdown_via_http(port, "pw").await;
+        assert!(r.is_err(), "a refused login must not read as a stop: {r:?}");
+        let seen = h.await.unwrap();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(seen[1].starts_with("POST /login "), "{seen:?}");
+    }
+
+    #[test]
+    fn only_a_literal_true_stopping_counts() {
+        assert_eq!(classify_json_shutdown(200, r#"{"stopping": true}"#), JsonShutdown::Stopping);
+        assert_eq!(classify_json_shutdown(200, r#"{"Error": "path unknown"}"#), JsonShutdown::Unsupported);
+        assert_eq!(classify_json_shutdown(200, r#"{"stopping": "yes"}"#), JsonShutdown::Unsupported);
+        assert_eq!(classify_json_shutdown(500, r#"{"stopping": true}"#), JsonShutdown::Unsupported);
+        assert_eq!(classify_json_shutdown(200, "not json"), JsonShutdown::Unsupported);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_ladder_still_names_the_step_it_was_in() {
+        struct Stuck;
+        impl LadderActions for Stuck {
+            async fn graceful_parent(&self) -> Result<(), String> {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok(())
+            }
+            async fn parent_alive(&self) -> bool {
+                true
+            }
+            async fn parent_finalised(&self) -> bool {
+                false
+            }
+            async fn stop_chain_daemons(&self) -> Result<usize, String> {
+                Ok(0)
+            }
+            async fn terminate_parent(&self) -> Result<(), String> {
+                Ok(())
+            }
+            async fn wait(&self, ms: u64) {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
+        }
+        let cfg = LadderConfig { max_wait_ms: 100, poll_ms: 10, finalised_grace_ms: 0 };
+        let sink: LadderProgress = Default::default();
+        let r = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            LADDER_PROGRESS.scope(sink.clone(), run_shutdown_ladder(&Stuck, cfg)),
+        )
+        .await;
+        assert!(r.is_err(), "the stub must outlast the timeout");
+        let progress = sink.lock().unwrap().clone();
+        assert_eq!(progress.len(), 1, "{progress:?}");
+        assert!(progress[0].starts_with("graceful at +"), "{progress:?}");
     }
 }

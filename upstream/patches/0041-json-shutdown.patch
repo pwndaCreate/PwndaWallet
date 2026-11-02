@@ -1,0 +1,91 @@
+Grove PATCH-41: /json/pwndashutdown stops the node without rendering a page
+
+Found 2026-10-15 tracing why the swap node outlived the wallet at every exit.
+
+WHAT WAS WRONG
+
+The only stop upstream exposes is GET /shutdown/<token>, and the token is
+minted by render_template, i.e. by rendering an HTML page. A render waits
+behind the node's main loop. Measured against a live node with an XMR bid in
+XMR_SWAP_SCRIPT_COIN_LOCKED: checkBidState closes and reopens the Monero
+wallet every cycle, and in that window /changepassword took 11.2-18.4 s and
+the first /offers 13.5 s, while /json/help and /json/active answered in under
+20 ms the whole time. The host's app-exit ladder has 12 s in total, so the
+render ate it, the ladder was cancelled before any daemon stop, and python,
+particld and the wallet-rpcs kept running after the window closed. The next
+start reconciled the orphan and started particld after an unclean stop.
+
+THE FIX
+
+js_pwnda_shutdown does what page_shutdown does (stop a running AMM, then
+stopRunning) without a render. It is reachable only like every other /json
+endpoint: the engine's client auth, POST (it is not in JSON_GET_ALLOWED, so
+json_requires_post applies and a link cannot trigger it), and
+is_same_origin_request. stopRunning waits at most 5 s for the DB lock and stops
+anyway, so the request answers within ~5 s even mid-swap. The host adds the
+endpoint to its DENIED_ENDPOINTS, so the console renderer cannot reach it
+through the app's API proxy; only the Rust stop/exit ladder calls it, and it
+falls back to the page token on an engine without this patch.
+
+Verification: scripts/swap/verify-node-stop-and-zano-origin.py sections B-D.
+
+Applies to: basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38), after PATCH-40.
+Marker: PWNDA-PATCH-41
+
+diff --git a/basicswap/js_server.py b/basicswap/js_server.py
+index 687a88a..44f4ea2 100644
+--- a/basicswap/js_server.py
++++ b/basicswap/js_server.py
+@@ -1831,6 +1831,43 @@ def js_pwnda_setaccountkey(self, url_split, post_string, is_json) -> bytes:
+     )
+ 
+ 
++def js_pwnda_shutdown(self, url_split, post_string, is_json) -> bytes:
++    """PWNDA-PATCH-41: stop the node without rendering a page first.
++
++    The only stop upstream exposes is GET /shutdown/<token>, and the token is
++    minted by rendering an HTML page. A render waits behind whatever the main
++    loop holds: with an XMR bid active, checkBidState closes and reopens the
++    Monero wallet every cycle, and pages were measured taking 11-18 s during
++    that window while /json/* answered in under 20 ms (2026-10-15). The host's
++    exit path has 12 s in total, so the render ate it and the node outlived the
++    wallet.
++
++    Same effect as page_shutdown (stop the AMM, then stopRunning), reachable
++    only like every other /json endpoint: the engine's client auth, POST (so
++    json_requires_post applies), and is_same_origin_request. stopRunning waits
++    at most 5 s for the DB lock and stops anyway, so this answers within ~5 s.
++    The host adds it to its denied-endpoint list, so the console renderer
++    cannot reach it through the app's API proxy.
++    """
++    swap_client = self.server.swap_client
++    try:
++        from basicswap.ui.page_amm import stop_amm_process, get_amm_status
++
++        if get_amm_status() == "running":
++            swap_client.log.info("pwndashutdown: stopping AMM process...")
++            success, msg = stop_amm_process(swap_client)
++            if success:
++                swap_client.log.info(f"pwndashutdown: AMM stopped: {msg}")
++            else:
++                swap_client.log.warning(f"pwndashutdown: AMM stop warning: {msg}")
++    except Exception as e:
++        swap_client.log.error(f"pwndashutdown: error stopping AMM: {e}")
++
++    swap_client.log.info("pwndashutdown: shutdown requested by the host")
++    swap_client.stopRunning()
++    return bytes(json.dumps({"stopping": True}), "UTF-8")
++
++
+ def js_404(self, url_split, post_string, is_json) -> bytes:
+     return bytes(json.dumps({"Error": "path unknown"}), "UTF-8")
+ 
+@@ -2515,6 +2552,8 @@ endpoints = {
+     "getsubfeebidtx": js_getsubfeebidtx,
+     # PWNDA-PATCH-4
+     "pwndasetaccountkey": js_pwnda_setaccountkey,
++    # PWNDA-PATCH-41
++    "pwndashutdown": js_pwnda_shutdown,
+ }
+ 
+ 

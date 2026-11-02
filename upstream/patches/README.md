@@ -10,8 +10,10 @@
 > guessing; see its header for why fuzzy patching is banned here.
 
 ~~Nineteen patches, in five groups.~~ ~~Thirty-three as of 2026-09-11~~ ~~Thirty-seven
-files as of 2026-09-15 (`+p36`)~~ **Thirty-eight files as of 2026-09-17 (`+p37`),
-rebased onto v0.19.0 on 2026-10-06**, and the group prose below stops at 12. It has been drifting since 0020 and this note is
+files as of 2026-09-15 (`+p36`)~~ ~~Thirty-eight files as of 2026-09-17 (`+p37`)~~
+~~Thirty-nine files as of 2026-10-14 (`+p38`)~~ **Forty-one files as of 2026-10-15
+(`+p40`); the series was rebased onto v0.19.0 on 2026-10-06**, and the group prose
+below stops at 12. It has been drifting since 0020 and this note is
 not a fix for that — it is a pointer to the authority, which is the series itself:
 
 ```
@@ -20,12 +22,31 @@ node scripts/apply-engine-patches.mjs --check --target <runtime>
 
 That prints every patch, whether it is present, and the engine level it adds up
 to. One patch is EXEMPT (0022 touches only `tests/`, which an assembled runtime
-does not ship), so thirty-eight files yield `+p37`. `src-tauri/src/grove.rs`'s
+does not ship), so forty-one files yield `+p40`. `src-tauri/src/grove.rs`'s
 `EXPECTED_PATCH_LEVEL` is pinned to that count by
 `grove::tests::expected_patch_level_matches_the_series`, which recomputes it from
 this directory — so the number cannot drift silently even while this prose does.
 
-The newest is **0038-maker-console-grove-coins.patch** (`+p37`, 2026-09-17): the
+The newest are **0040-zano-extension-origin.patch** and **0041-json-shutdown.patch**
+(`+p40`, 2026-10-15), found tracing a slow, ZANO-less swap-node start.
+0040: Zano v2.2.3 answers 401, silently, to any wallet-RPC request without the
+extension `Origin` (upstream `f2b0a59a`); the engine's client now sends it, with
+the same value as `zano_rpc.rs::ZANO_EXTENSION_ORIGIN`. 0041:
+`/json/pwndashutdown` stops the node without the HTML render the page-token stop
+needs, which waited 11-18 s behind an active XMR bid and ate the app's 12 s exit
+budget. `scripts/swap/verify-node-stop-and-zano-origin.py`.
+
+Before them, **0039-console-memory-leaks.patch** (`+p38`, 2026-10-14), static JS
+only: the console window stops growing while it sits open. Every tooltip the
+`/offers` page created stayed registered in `CleanupManager` (~350 per table
+render, never removed while the window was visible), plus smaller retention in
+the same bookkeeping (timer ids, chart registrations, Blob sizing, an unread
+fetch body, an abandoned connecting socket). **Upstream's bug, and still in
+upstream `dev`** (2f1b8cbd, 2026-10-14), so this one is a candidate to send
+upstream rather than carry. `scripts/swap/verify-console-memory.mjs` drives the
+real modules: pristine 0/6, patched 6/6.
+
+Before it, **0038-maker-console-grove-coins.patch** (`+p37`, 2026-09-17): the
 console as a maker uses it for ZEPH/ZANO. Price tiles for both coins, the AMM
 script shipped inside the package (upstream's `scripts/createoffers.py`, carried
 as the asset `assets/basicswap/scripts/createoffers.py`; refresh it on every pin

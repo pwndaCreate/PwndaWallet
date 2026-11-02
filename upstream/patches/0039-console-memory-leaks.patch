@@ -1,0 +1,492 @@
+Grove PATCH-39: the console's own memory bookkeeping stops growing without bound
+
+Found 2026-10-14 from two Task Manager screenshots: the BasicSwap console window
+(bsx-console, upstream's UI in a pwnda window) at 1,337 MB and climbing, while
+the wallet's own webview sat at 90 MB. Every defect here is UPSTREAM's: the five
+files below were byte-identical to vanilla v0.19.0 (modulo line endings) before
+this patch, and offers-pricechart.js differed only by PATCH-26's coin entries.
+
+WHAT WAS WRONG
+
+1. Every tooltip ever created stayed reachable (the GB-scale leak).
+   TooltipManager.createTooltipInstance registers each tooltip with
+   CleanupManager.registerResource and discards the returned id;
+   TooltipManager.destroy() never unregistered it. Each entry keeps the trigger
+   element, the destroyed tippy instance, its popper DOM and content. The
+   /offers table re-creates ~350 tooltips per render (50 rows x 7) and the
+   header counters re-create 3 every 30 s. The only sweep,
+   cleanupOrphanedResources, ran only while document.hidden, which a visible
+   window never is, and even then could not drop the header entries (their
+   elements never leave the DOM). Harness: 365 entries after 1 render, 36,203
+   after 100.
+
+2. CleanupManager's timeout and animation-frame lists only grew. An id left the
+   list only through CleanupManager.clearTimeout/cancelAnimationFrame, never
+   when the timer fired. ~150 per render from the tooltip queue alone.
+
+3. CleanupManager.clearTimeout/clearInterval/cancelAnimationFrame did nothing
+   for an id they were not tracking, so callers used the native functions on
+   ids the manager HAD created, which then stayed in its lists.
+
+4. cleanupOrphanedResources also stripped listeners from elements that were
+   merely hidden (class "hidden" or display:none, e.g. a closed modal). Nothing
+   re-adds them, so that UI stopped responding after the tab had been hidden
+   once. A correctness bug, and the reason the visible-page sweep in (1) could
+   not simply reuse it unchanged.
+
+5. Smaller retention, each on a recurring path:
+   - offers-pricechart.js registered every chart and never unregistered the
+     destroyed one (one Chart per coin switch).
+   - offers-page.js's 2-minute auto-refresh fetched /json/offers and never read
+     or released the body.
+   - CacheManager measured every cached item with `new Blob([s]).size` on every
+     write. Blob storage is outside the JS heap, so on a quiet page it piled up
+     until a GC happened to run.
+   - updateCoinBadges cleared the badges with innerHTML = '' while
+     CleanupManager still held their click listeners.
+   - WebSocketManager's cleanup() closed the socket only when OPEN; the 5 s
+     connect timeout lands there with it CONNECTING, so each stalled attempt
+     abandoned a socket.
+
+THE FIX
+
+- CleanupManager.forgetResource(id): drop a registration without running its
+  cleanup function, for an owner that already tore the resource down.
+- TooltipManager keeps element -> resource id in a WeakMap; destroy() forgets
+  it, and createTooltipInstance unregisters an element's previous registration
+  first (cleanupAllTooltips strips the trigger attribute without destroy()).
+  The tooltip cleanup function skips an already-destroyed tippy instance
+  (tippy warns on a double destroy).
+- Fired timeouts and frames remove their own ids; the clear functions always
+  clear, then drop the id if tracked.
+- The periodic memory tick now runs cleanupOrphanedResources while visible too,
+  and that sweep only treats DETACHED elements as orphans.
+- The chart stores its resource id and destroyChart forgets it; the unread
+  auto-refresh body is cancelled; Blob sizing is replaced by a UTF-8 length
+  count (same numbers, checked against Blob); badge listeners are removed
+  before the badges are; a CONNECTING socket is closed too; manager-created ids
+  are cleared through the manager.
+
+WHAT IS NOT CHANGED
+
+Persistent "update available" toasts and closeAlert's leftover empty <li>
+(notification-manager.js) still accumulate, one per page load or per click;
+a page load clears them. Not patched.
+
+Verification: scripts/swap/verify-console-memory.mjs drives the real
+cleanup-manager.js and tooltips-manager.js. Pristine v0.19.0: 0/6 checks pass
+(the negative control). With this patch: 6/6.
+
+Applies to: basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38), after PATCH-38.
+Marker: PWNDA-PATCH-39
+
+diff --git a/basicswap/static/js/modules/cache-manager.js b/basicswap/static/js/modules/cache-manager.js
+index f333cc7..900c7f8 100644
+--- a/basicswap/static/js/modules/cache-manager.js
++++ b/basicswap/static/js/modules/cache-manager.js
+@@ -15,6 +15,23 @@ const CacheManager = (function() {
+ 
+   const defaults = getDefaults();
+ 
++  // PWNDA-PATCH-39: the UTF-8 byte length `new Blob([s]).size` reported,
++  // without allocating a Blob. cleanup() measured every cached item that way on
++  // every write, and Blobs are backed outside the JS heap, so a page left open
++  // piled them up until a GC happened to run.
++  function utf8ByteLength(str) {
++    let bytes = 0;
++    for (let i = 0; i < str.length; i++) {
++      const c = str.charCodeAt(i);
++      if (c < 0x80) bytes += 1;
++      else if (c < 0x800) bytes += 2;
++      else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < str.length &&
++               str.charCodeAt(i + 1) >= 0xDC00 && str.charCodeAt(i + 1) <= 0xDFFF) { bytes += 4; i++; }
++      else bytes += 3;
++    }
++    return bytes;
++  }
++
+   const PRICES_CACHE_KEY = 'crypto_prices_unified';
+ 
+   const CACHE_KEY_PATTERNS = [
+@@ -99,7 +116,7 @@ const CacheManager = (function() {
+ 
+         if (!serializedItem) return false;
+ 
+-        const itemSize = new Blob([serializedItem]).size;
++        const itemSize = utf8ByteLength(serializedItem);
+         if (itemSize > defaults.maxSizeBytes) {
+           console.warn(`Cache item exceeds maximum size (${(itemSize/1024/1024).toFixed(2)}MB)`);
+           return false;
+@@ -246,7 +263,7 @@ const CacheManager = (function() {
+ 
+             try {
+               const itemStr = localStorage.getItem(key);
+-              const size = new Blob([itemStr]).size;
++              const size = utf8ByteLength(itemStr);
+               const item = JSON.parse(itemStr);
+ 
+               if (now >= item.expiresAt) {
+@@ -363,7 +380,7 @@ const CacheManager = (function() {
+ 
+             try {
+               const itemStr = localStorage.getItem(key);
+-              const size = new Blob([itemStr]).size;
++              const size = utf8ByteLength(itemStr);
+               const item = JSON.parse(itemStr);
+ 
+               totalSize += size;
+@@ -393,7 +410,7 @@ const CacheManager = (function() {
+             memoryCacheExpired++;
+           }
+           try {
+-            memoryCacheSize += new Blob([JSON.stringify(item)]).size;
++            memoryCacheSize += utf8ByteLength(JSON.stringify(item));
+           } catch (e) {
+           }
+         }
+diff --git a/basicswap/static/js/modules/cleanup-manager.js b/basicswap/static/js/modules/cleanup-manager.js
+index d813747..8339a00 100644
+--- a/basicswap/static/js/modules/cleanup-manager.js
++++ b/basicswap/static/js/modules/cleanup-manager.js
+@@ -29,7 +29,14 @@ const CleanupManager = (function() {
+         },
+ 
+         setTimeout: function(callback, delay) {
+-            const id = window.setTimeout(callback, delay);
++            // PWNDA-PATCH-39: a timeout that fires removes its own id. The list
++            // used to keep every id ever created, so it grew without bound on a
++            // page left open (the tooltip queue alone adds ~150 per render).
++            const id = window.setTimeout(typeof callback !== 'function' ? callback : function() {
++                const index = state.timeouts.indexOf(id);
++                if (index !== -1) state.timeouts.splice(index, 1);
++                return callback.apply(this, arguments);
++            }, delay);
+             state.timeouts.push(id);
+             log(`Created timeout ${id} with ${delay}ms delay`);
+             return id;
+@@ -43,7 +50,12 @@ const CleanupManager = (function() {
+         },
+ 
+         requestAnimationFrame: function(callback) {
+-            const id = window.requestAnimationFrame(callback);
++            // PWNDA-PATCH-39: same as setTimeout, a frame that runs removes its id.
++            const id = window.requestAnimationFrame(function(timestamp) {
++                const index = state.animationFrames.indexOf(id);
++                if (index !== -1) state.animationFrames.splice(index, 1);
++                return callback(timestamp);
++            });
+             state.animationFrames.push(id);
+             log(`Requested animation frame ${id}`);
+             return id;
+@@ -73,28 +85,41 @@ const CleanupManager = (function() {
+             return false;
+         },
+ 
++        // PWNDA-PATCH-39: drop a registration WITHOUT running its cleanup
++        // function, for an owner that has already torn the resource down
++        // itself (TooltipManager.destroy, chartModule.destroyChart). Without
++        // this, every destroyed tooltip and chart stayed in `resources` for
++        // the life of the page.
++        forgetResource: function(id) {
++            return state.resources.delete(id);
++        },
++
++        // PWNDA-PATCH-39: the three clear functions now always clear, and then
++        // drop the id if tracked. They used to do nothing for an id they were
++        // not tracking, so callers mixed in the native clear functions, which
++        // left tracked ids in the lists for good.
+         clearTimeout: function(id) {
++            window.clearTimeout(id);
+             const index = state.timeouts.indexOf(id);
+             if (index !== -1) {
+-                window.clearTimeout(id);
+                 state.timeouts.splice(index, 1);
+                 log(`Cleared timeout ${id}`);
+             }
+         },
+ 
+         clearInterval: function(id) {
++            window.clearInterval(id);
+             const index = state.intervals.indexOf(id);
+             if (index !== -1) {
+-                window.clearInterval(id);
+                 state.intervals.splice(index, 1);
+                 log(`Cleared interval ${id}`);
+             }
+         },
+ 
+         cancelAnimationFrame: function(id) {
++            window.cancelAnimationFrame(id);
+             const index = state.animationFrames.indexOf(id);
+             if (index !== -1) {
+-                window.cancelAnimationFrame(id);
+                 state.animationFrames.splice(index, 1);
+                 log(`Cancelled animation frame ${id}`);
+             }
+@@ -260,6 +285,13 @@ const CleanupManager = (function() {
+                         maxCacheSize: maxCacheSize,
+                         maxDataSize: maxDataSize
+                     });
++                } else {
++                    // PWNDA-PATCH-39: a visible page used to get no cleanup at
++                    // all, so anything whose element left the DOM stayed
++                    // registered until the tab was hidden, which an open
++                    // window may never be. Detached elements only (see
++                    // cleanupOrphanedResources), so this is safe while in use.
++                    this.cleanupOrphanedResources();
+                 }
+             }, memoryCheckInterval);
+ 
+@@ -311,10 +343,12 @@ const CleanupManager = (function() {
+ 
+                 try {
+ 
++                    // PWNDA-PATCH-39: detached only. This also removed listeners
++                    // from elements that were merely hidden (a closed modal, a
++                    // collapsed filter panel), which then stopped responding
++                    // when shown again, because nothing re-adds them.
+                     const isDetached = !(listener.element instanceof Node) ||
+-                                    !document.body.contains(listener.element) ||
+-                                    (listener.element.classList && listener.element.classList.contains('hidden')) ||
+-                                    (listener.element.style && listener.element.style.display === 'none');
++                                    !document.body.contains(listener.element);
+ 
+                     if (isDetached) {
+                         try {
+diff --git a/basicswap/static/js/modules/tooltips-manager.js b/basicswap/static/js/modules/tooltips-manager.js
+index b43c007..bb52b1c 100644
+--- a/basicswap/static/js/modules/tooltips-manager.js
++++ b/basicswap/static/js/modules/tooltips-manager.js
+@@ -1,6 +1,8 @@
+ const TooltipManager = (function() {
+     let instance = null;
+     const tooltipInstanceMap = new WeakMap();
++    // PWNDA-PATCH-39: element -> its CleanupManager resource id.
++    const tooltipResourceIds = new WeakMap();
+ 
+     class TooltipManagerImpl {
+         constructor() {
+@@ -125,6 +127,15 @@ const TooltipManager = (function() {
+             }
+ 
+             try {
++                // PWNDA-PATCH-39: at most one registration per element. A path
++                // that strips the trigger attribute without destroy()
++                // (cleanupAllTooltips) would otherwise leave the old one behind.
++                const previousResourceId = tooltipResourceIds.get(element);
++                if (previousResourceId) {
++                    tooltipResourceIds.delete(element);
++                    CleanupManager.unregisterResource(previousResourceId);
++                }
++
+                 const tooltipId = `tooltip-${++this.tooltipIdCounter}`;
+ 
+                 const tooltipOptions = {
+@@ -205,7 +216,8 @@ const TooltipManager = (function() {
+                         { element, instance: tippyInstance[0] },
+                         (resource) => {
+                             try {
+-                                if (resource.instance && resource.instance.destroy) {
++                                if (resource.instance && resource.instance.destroy &&
++                                    !(resource.instance.state && resource.instance.state.isDestroyed)) {
+                                     resource.instance.destroy();
+                                 }
+                                 if (resource.element) {
+@@ -217,6 +229,7 @@ const TooltipManager = (function() {
+                             }
+                         }
+                     );
++                    tooltipResourceIds.set(element, resourceId);
+ 
+                     return tippyInstance[0];
+                 }
+@@ -235,6 +248,19 @@ const TooltipManager = (function() {
+             if (!element) return;
+ 
+             const destroyFn = () => {
++                // PWNDA-PATCH-39: drop the CleanupManager registration made in
++                // createTooltipInstance. It was never removed, so every tooltip
++                // ever created stayed reachable (trigger element, destroyed
++                // instance, popper DOM, content) for the life of the page:
++                // ~350 entries per offers-table render.
++                const resourceId = tooltipResourceIds.get(element);
++                if (resourceId) {
++                    tooltipResourceIds.delete(element);
++                    CleanupManager.forgetResource
++                        ? CleanupManager.forgetResource(resourceId)
++                        : CleanupManager.unregisterResource(resourceId);
++                }
++
+                 const tooltipId = element.getAttribute('data-tooltip-trigger-id');
+                 if (!tooltipId) return;
+ 
+diff --git a/basicswap/static/js/modules/websocket-manager.js b/basicswap/static/js/modules/websocket-manager.js
+index b636085..d614907 100644
+--- a/basicswap/static/js/modules/websocket-manager.js
++++ b/basicswap/static/js/modules/websocket-manager.js
+@@ -438,11 +438,16 @@ const WebSocketManager = (function() {
+     function cleanup() {
+         log('Cleaning up WebSocket resources');
+ 
+-        clearTimeout(state.connectTimeout);
++        // PWNDA-PATCH-39: clear through CleanupManager, which created these,
++        // so the ids leave its tracking list too.
++        const clearTrackedTimeout = window.CleanupManager
++            ? (id) => window.CleanupManager.clearTimeout(id)
++            : (id) => clearTimeout(id);
++        clearTrackedTimeout(state.connectTimeout);
+         stopHealthCheck();
+ 
+         if (state.reconnectTimeout) {
+-            clearTimeout(state.reconnectTimeout);
++            clearTrackedTimeout(state.reconnectTimeout);
+             state.reconnectTimeout = null;
+         }
+ 
+@@ -454,7 +459,11 @@ const WebSocketManager = (function() {
+             ws.onerror = null;
+             ws.onclose = null;
+ 
+-            if (ws.readyState === WebSocket.OPEN) {
++            // PWNDA-PATCH-39: also close a socket still CONNECTING. The 5 s
++            // connect timeout lands here with the socket in that state; it
++            // was detached from its handlers and left to finish connecting
++            // on its own, one abandoned socket per stalled attempt.
++            if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+                 ws.close(1000, 'Cleanup');
+             }
+ 
+diff --git a/basicswap/static/js/pages/offers-page.js b/basicswap/static/js/pages/offers-page.js
+index f129739..781bbfc 100644
+--- a/basicswap/static/js/pages/offers-page.js
++++ b/basicswap/static/js/pages/offers-page.js
+@@ -286,6 +286,9 @@ function updateCoinBadges(filterType) {
+ 
+     if (!badgesContainer) return;
+ 
++    // PWNDA-PATCH-39: the badges' click listeners are registered with
++    // CleanupManager, which kept the removed badges alive after innerHTML = ''.
++    badgesContainer.querySelectorAll('*').forEach(el => CleanupManager.removeListenersByElement(el));
+     badgesContainer.innerHTML = '';
+ 
+     if (selected.length > 0 && !(selected.length === 1 && selected[0] === 'any')) {
+@@ -1999,7 +2002,7 @@ function updateTooltipTargets(row, uniqueId) {
+ 
+ function applyFilters(options = {}) {
+     if (window.filterTimeout) {
+-        clearTimeout(window.filterTimeout);
++        CleanupManager.clearTimeout(window.filterTimeout); // PWNDA-PATCH-39: it created this id
+         window.filterTimeout = null;
+     }
+ 
+@@ -2239,7 +2242,7 @@ function initializeTableEvents() {
+                 refreshButton.classList.remove('bg-blue-600', 'hover:bg-green-600', 'border-blue-500', 'hover:border-green-600');
+                 refreshButton.classList.add('bg-red-600', 'border-red-500', 'cursor-not-allowed');
+ 
+-                if (window.countdownInterval) clearInterval(window.countdownInterval);
++                if (window.countdownInterval) CleanupManager.clearInterval(window.countdownInterval); // PWNDA-PATCH-39
+ 
+                 window.countdownInterval = CleanupManager.setInterval(() => {
+                     const currentTime = Date.now();
+@@ -2247,7 +2250,7 @@ function initializeTableEvents() {
+                     const remainingTime = Math.ceil((REFRESH_COOLDOWN - elapsedTime) / 1000);
+ 
+                     if (remainingTime <= 0) {
+-                        clearInterval(window.countdownInterval);
++                        CleanupManager.clearInterval(window.countdownInterval);
+                         window.countdownInterval = null;
+                         refreshText.textContent = 'Refresh';
+ 
+@@ -2430,7 +2433,7 @@ function handleTableSort(columnIndex, header) {
+     saveFilterSettings();
+ 
+     if (window.sortTimeout) {
+-        clearTimeout(window.sortTimeout);
++        CleanupManager.clearTimeout(window.sortTimeout); // PWNDA-PATCH-39: it created this id
+     }
+ 
+     window.sortTimeout = CleanupManager.setTimeout(() => {
+@@ -2442,15 +2445,17 @@ function startAutoRefresh() {
+     const REFRESH_INTERVAL = 2 * 60 * 1000; // 2 minutes
+ 
+     if (autoRefreshInterval) {
+-        clearInterval(autoRefreshInterval);
++        CleanupManager.clearInterval(autoRefreshInterval);
+     }
+ 
+     autoRefreshInterval = CleanupManager.setInterval(async () => {
+         try {
+ 
+             const response = await fetch(isSentOffers ? '/json/sentoffers' : '/json/offers');
+-            if (response.ok) {
+-
++            // PWNDA-PATCH-39: nothing reads this body; release it now rather
++            // than holding the full offers list until a GC (every 2 minutes).
++            if (response.body) {
++                response.body.cancel().catch(() => {});
+             }
+         } catch (error) {
+             console.error('[Auto-refresh] Error during background refresh:', error);
+@@ -2460,7 +2465,7 @@ function startAutoRefresh() {
+ 
+ function stopAutoRefresh() {
+     if (autoRefreshInterval) {
+-        clearInterval(autoRefreshInterval);
++        CleanupManager.clearInterval(autoRefreshInterval);
+         autoRefreshInterval = null;
+     }
+ }
+diff --git a/basicswap/static/js/pages/offers-pricechart.js b/basicswap/static/js/pages/offers-pricechart.js
+index 1c1ae66..0d4903e 100644
+--- a/basicswap/static/js/pages/offers-pricechart.js
++++ b/basicswap/static/js/pages/offers-pricechart.js
+@@ -430,6 +430,13 @@ const chartModule = {
+   },
+ 
+ destroyChart: function() {
++  // PWNDA-PATCH-39: drop initChart's CleanupManager registration. Every coin
++  // switch registered a new chart and none was removed, so each destroyed
++  // Chart (datasets, options, canvas refs) stayed reachable.
++  if (chartModule.chartResourceId && window.CleanupManager && window.CleanupManager.forgetResource) {
++    window.CleanupManager.forgetResource(chartModule.chartResourceId);
++    chartModule.chartResourceId = null;
++  }
+   if (chartModule.chart) {
+     try {
+       const chartInstance = chartModule.chart;
+@@ -637,7 +644,7 @@ destroyChart: function() {
+     this.setChartReference(canvas, chartModule.chart);
+ 
+     if (window.CleanupManager) {
+-      window.CleanupManager.registerResource('chart', chartModule.chart, () => {
++      chartModule.chartResourceId = window.CleanupManager.registerResource('chart', chartModule.chart, () => {
+         chartModule.destroyChart();
+       });
+     }
+@@ -1238,7 +1245,7 @@ const app = {
+ 
+   scheduleNextRefresh: function() {
+     if (app.autoRefreshInterval) {
+-      clearTimeout(app.autoRefreshInterval);
++      CleanupManager.clearTimeout(app.autoRefreshInterval); // PWNDA-PATCH-39: it created this id
+     }
+ 
+     const now = Date.now();
+@@ -1387,7 +1394,7 @@ refreshAllData: async function() {
+         if (countdown > 0) {
+           ui.displayErrorMessage(`${failureMessage} (${countdown}s)`);
+         } else {
+-          clearInterval(countdownInterval);
++          CleanupManager.clearInterval(countdownInterval); // PWNDA-PATCH-39: it created this id
+           ui.hideErrorMessage();
+         }
+       }, 1000);
+@@ -1530,7 +1537,7 @@ refreshAllData: async function() {
+       app.scheduleNextRefresh();
+     } else {
+       if (app.autoRefreshInterval) {
+-        clearTimeout(app.autoRefreshInterval);
++        CleanupManager.clearTimeout(app.autoRefreshInterval); // PWNDA-PATCH-39
+         app.autoRefreshInterval = null;
+       }
+       app.nextRefreshTime = null;

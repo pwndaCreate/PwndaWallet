@@ -157,6 +157,27 @@ const ZANO_SCRATCH_WALLET_FILE_NAME: &str = "scratch.zan";
 /// Header name upstream looks for (`wallet_rpc_server.h:16`).
 const ZANO_ACCESS_TOKEN_HEADER: &str = "Zano-Access-Token";
 
+/// The `Origin` every wallet-RPC request must carry since Zano v2.2.3.
+///
+/// Upstream `f2b0a59a` ("added extension id validation", 2026-07-27) runs
+/// `extension_http_origin_verifier::is_valid_request` BEFORE the JWT check
+/// (`wallet_rpc_server.cpp::auth_http_request`): a request whose `Origin` is
+/// not exactly Zano's browser extension is answered 401, silently. The
+/// verifier returns before the `try` that logs "Invalid JWT token", so
+/// nothing reaches the wallet's log. The only other way past it is
+/// `--unsecure-disable-extension-id-check` at spawn, which a 2.2.1 binary does
+/// not know (the Linux Main build is still 2.2.1), so the header is the
+/// version-independent fix: 2.2.1 ignores it.
+///
+/// What it cost (2026-10-01 -> 10-15): both binaries moved to v2.2.3.601 on
+/// 2026-10-01 and every call either sidecar made was a 401. Every swap-node
+/// start spent the full 30 s readiness budget on the scratch wallet and parked
+/// ZANO; Main never came up either. See PwndaWalletVault/log.md 2026-10-15.
+/// The engine's own client (PWNDA-PATCH-40, `interface/zano/rpc.py`) sends the
+/// same value.
+pub(crate) const ZANO_EXTENSION_ORIGIN: &str =
+    "chrome-extension://akcgnllhhhkcpmlenfpicmcpgfpindlb";
+
 /// Stage A is one-shot and can be slow on a cold filesystem; be generous.
 const STAGE_A_TIMEOUT_MS: u64 = 120_000;
 /// Stage B readiness budget, matching the XMR/ZEPH convention.
@@ -466,6 +487,14 @@ async fn do_rpc_call_jwt(
 
     let client = reqwest::Client::builder()
         .timeout(timeout)
+        // Title-Case header NAMES on the wire. hyper writes them lowercase, and
+        // Zano's Origin check compares the name case-SENSITIVELY
+        // (`extension_http_origin_verifier.h`: `element.first == "Origin"`,
+        // unlike the token lookup, which uses `compare_no_case`). Measured
+        // against the v2.2.3 binary 2026-10-16: `Origin` 200, `origin` 401,
+        // `ORIGIN` 401. The first Origin fix (2026-10-15) sent the right value
+        // under a lowercase name, and every call stayed a 401.
+        .http1_title_case_headers()
         .build()
         .map_err(|e| format!("client build failed: {}", e))?;
 
@@ -473,6 +502,7 @@ async fn do_rpc_call_jwt(
         .post(url)
         .header("Content-Type", "application/json")
         .header(ZANO_ACCESS_TOKEN_HEADER, token)
+        .header("Origin", ZANO_EXTENSION_ORIGIN)
         .body(body_str)
         .send()
         .await
@@ -485,10 +515,16 @@ async fn do_rpc_call_jwt(
         .map_err(|e| format!("read body failed: {}", e))?;
 
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        // Distinct from a transport error: the token was rejected (bad secret,
-        // reused salt, or body-hash mismatch), which is a bug in this module
-        // rather than a user-facing condition. Say so plainly.
-        return Err("Zano RPC rejected the JWT (401) — secret/salt/body-hash mismatch".into());
+        // Distinct from a transport error: the request was refused before any
+        // handler ran. Since v2.2.3 that is the Origin check first (see
+        // ZANO_EXTENSION_ORIGIN), then the token (bad secret, reused salt, or
+        // body-hash mismatch). Either way a bug in this module, not a
+        // user-facing condition. Say so plainly.
+        return Err(
+            "Zano RPC rejected the JWT (401) — extension Origin or \
+             secret/salt/body-hash mismatch"
+                .into(),
+        );
     }
     if !status.is_success() {
         return Err(format!("Zano RPC HTTP {}: {}", status, text));
@@ -978,8 +1014,13 @@ pub async fn zano_start_rpc(
     // server is listening and that our JWT is accepted. A bare port check would
     // go green on a server that rejects every call we make.
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(READY_BUDGET_MS);
+    // Why the LAST probe failed, for the timeout message. The probes used to be
+    // `.is_ok()`, so a server refusing every call (the v2.2.3 Origin check, a
+    // 401 on each one) timed out as "did not become ready" with a log tail
+    // that showed a healthy, synced wallet: the reason existed only in the
+    // discarded Err.
     loop {
-        if do_rpc_call_jwt(
+        let last_probe_err = match do_rpc_call_jwt(
             ZANO_RPC_URL,
             &jwt_secret,
             "getaddress",
@@ -987,10 +1028,10 @@ pub async fn zano_start_rpc(
             std::time::Duration::from_millis(2_000),
         )
         .await
-        .is_ok()
         {
-            return Ok(());
-        }
+            Ok(_) => return Ok(()),
+            Err(e) => e,
+        };
 
         {
             let mut inner = state.0.lock().await;
@@ -1017,8 +1058,8 @@ pub async fn zano_start_rpc(
                 .unwrap_or_default();
             stop_main(&app).await;
             return Err(format!(
-                "Zano wallet-rpc did not become ready in {} ms. Log tail:\n{}",
-                READY_BUDGET_MS, tail
+                "Zano wallet-rpc did not become ready in {} ms (last probe: {}). Log tail:\n{}",
+                READY_BUDGET_MS, last_probe_err, tail
             ));
         }
         tokio::time::sleep(std::time::Duration::from_millis(READY_POLL_MS)).await;
@@ -1902,8 +1943,9 @@ pub async fn zano_scratch_start(
     }
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(READY_BUDGET_MS);
+    // See the identical note in `zano_start_rpc`'s readiness loop.
     loop {
-        if do_rpc_call_jwt(
+        let last_probe_err = match do_rpc_call_jwt(
             ZANO_SCRATCH_RPC_URL,
             &jwt_secret,
             "getaddress",
@@ -1911,13 +1953,15 @@ pub async fn zano_scratch_start(
             std::time::Duration::from_millis(2_000),
         )
         .await
-        .is_ok()
         {
-            return Ok(ZanoScratchStarted {
-                port: ZANO_SCRATCH_RPC_PORT,
-                jwt_secret,
-            });
-        }
+            Ok(_) => {
+                return Ok(ZanoScratchStarted {
+                    port: ZANO_SCRATCH_RPC_PORT,
+                    jwt_secret,
+                })
+            }
+            Err(e) => e,
+        };
 
         {
             let exited = {
@@ -1949,8 +1993,8 @@ pub async fn zano_scratch_start(
                 .unwrap_or_default();
             let _ = zano_scratch_stop(app).await;
             return Err(format!(
-                "Zano scratch wallet-rpc did not become ready in {} ms. Log tail:\n{}",
-                READY_BUDGET_MS, tail
+                "Zano scratch wallet-rpc did not become ready in {} ms (last probe: {}). Log tail:\n{}",
+                READY_BUDGET_MS, last_probe_err, tail
             ));
         }
         tokio::time::sleep(std::time::Duration::from_millis(READY_POLL_MS)).await;
@@ -2127,6 +2171,57 @@ mod tests {
         assert!(
             start.contains("crate::zano_rpc::set_engine_claim(None)"),
             "a claim must not outlive the node that took it"
+        );
+    }
+
+    /// 2026-10-15: v2.2.3's wallet RPC answers 401 to any request without the
+    /// extension `Origin` (upstream f2b0a59a), and every Zano call the app made
+    /// since the 2026-10-01 binary bump was one. This drives the REAL client
+    /// against a socket and reads the header off the wire, so dropping the
+    /// `.header("Origin", ..)` line, or changing the value, goes red here.
+    #[tokio::test]
+    async fn every_rpc_request_carries_the_extension_origin() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/json_rpc", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 16 * 1024];
+            let mut got = Vec::new();
+            loop {
+                let n = sock.read(&mut buf).await.unwrap();
+                got.extend_from_slice(&buf[..n]);
+                if n == 0 || got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let body = r#"{"id":"0","jsonrpc":"2.0","result":{"address":"Zx"}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&got).to_string()
+        });
+        let r = do_rpc_call_jwt(
+            &url,
+            "secret",
+            "getaddress",
+            serde_json::json!({}),
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+        assert!(r.is_ok(), "{r:?}");
+        // EXACT bytes, case included. The first version of this test
+        // lowercased the request before comparing, so it passed while the real
+        // client sent `origin:`, which Zano rejects: a check that could not
+        // fail for the reason it was written (2026-10-16).
+        let request = server.await.unwrap();
+        let want = format!("Origin: {}", ZANO_EXTENSION_ORIGIN);
+        assert!(
+            request.lines().any(|l| l.trim_end() == want),
+            "request carried no Title-Case extension Origin header:\n{request}"
         );
     }
 

@@ -135,7 +135,14 @@ pub const EXPECTED_UPSTREAM_VERSION: &str = "0.19.0";
 /// 35 -> 36 on 2026-09-15: 0037 (a restarted node refuses to confirm a
 /// different XMR/ZEPH/ZANO host wallet while swaps on that coin are in
 /// progress). It touches `basicswap/`, so it counts.
-pub const EXPECTED_PATCH_LEVEL: u32 = 37;
+/// 36 -> 37 on 2026-09-17: 0038 (the market-maker console for the Grove coins).
+/// 37 -> 38 on 2026-10-14: 0039 (the console's own memory bookkeeping stops
+/// growing: tooltip registrations, timer ids, chart registrations, Blob
+/// sizing). Static JS only, but it touches `basicswap/`, so it counts.
+/// 38 -> 40 on 2026-10-15: 0040 (the engine Zano client sends the extension
+/// Origin v2.2.3 requires) and 0041 (`/json/pwndashutdown`). Both touch
+/// `basicswap/`, so both count.
+pub const EXPECTED_PATCH_LEVEL: u32 = 40;
 
 /// The identifier this build expects a correctly-patched runtime to carry,
 /// e.g. `pwnda-grove 0.18.5+p26`.
