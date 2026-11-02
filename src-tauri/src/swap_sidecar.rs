@@ -8284,6 +8284,29 @@ pub fn build_config(
 // Stale-instance reconcile (next-launch half of orphan-and-reconcile)
 // =========================================================================
 
+/// The loopback HTML ports `reconcile_stale_instance` probes for a leftover
+/// node of OURS, in order.
+///
+/// **A config that names a port is the only port.** `run.py` binds nothing but
+/// the configured `htmlport` (`basicswap.py:1540/1550`), so a leftover of ours
+/// can only be there. The old code also walked every `12700 + n*100`
+/// candidate, which on a machine running a second BasicSwap (the operator's
+/// Docker node holds 11700/12700) made the reconcile adopt THAT node's port: it
+/// logged in against it, which the engine refuses (401), and then, with no
+/// pid recorded, treated its still-open port as our live parent and sat out the
+/// whole 15 s bounded wait before escalating (2026-10-14; wait derived from the
+/// code, not measured). The candidate scan is only for a first run, where
+/// nothing is configured yet.
+pub fn reconcile_probe_ports(configured_html: Option<u16>) -> Vec<u16> {
+    match configured_html {
+        Some(port) => vec![port],
+        None => candidate_offsets()
+            .into_iter()
+            .map(|o| DEFAULT_HTML_PORT + o)
+            .collect(),
+    }
+}
+
 /// Staged cleanup of an instance a previous session left behind, mirroring
 /// `xmr_rpc::xmr_start_rpc`'s four tiers (xmr_rpc.rs:715-827):
 ///
@@ -8317,10 +8340,7 @@ pub async fn reconcile_stale_instance(app: &AppHandle) -> String {
         .map(|(h, _)| h);
     let mut html_port = configured_html.unwrap_or(DEFAULT_HTML_PORT);
     let mut port_busy = false;
-    let probe_order: Vec<u16> = configured_html
-        .into_iter()
-        .chain(candidate_offsets().into_iter().map(|o| DEFAULT_HTML_PORT + o))
-        .collect();
+    let probe_order = reconcile_probe_ports(configured_html);
     for p in probe_order {
         if crate::wallet_rpc_common::port_is_bound(p).await {
             html_port = p;
@@ -18334,6 +18354,23 @@ Please restart with -reindex or -reindex-chainstate to recover.
     fn port_offset_none_when_everything_is_taken() {
         let chosen = select_port_offset(DEFAULT_HTML_PORT, DEFAULT_WS_PORT, |_| true);
         assert_eq!(chosen, None);
+    }
+
+    /// 2026-10-14: the operator runs a second BasicSwap in Docker on
+    /// 11700/12700. With our config on 12800, the reconcile must never look at
+    /// 12700 — it is someone else's node.
+    #[test]
+    fn reconcile_probes_only_the_configured_port() {
+        assert_eq!(reconcile_probe_ports(Some(12800)), vec![12800]);
+        assert!(!reconcile_probe_ports(Some(12800)).contains(&DEFAULT_HTML_PORT));
+    }
+
+    /// First run: nothing configured, so the candidate scan still applies.
+    #[test]
+    fn reconcile_scans_candidates_only_without_a_config() {
+        let p = reconcile_probe_ports(None);
+        assert_eq!(p.first(), Some(&DEFAULT_HTML_PORT));
+        assert_eq!(p.len(), PORT_OFFSET_TRIES as usize);
     }
 
     /// Offsets step by 100 so a shifted set cannot land on the previous set's
