@@ -4626,6 +4626,9 @@ pub(crate) async fn active_bids_for(
         .map_err(|e| format!("http client build failed: {}", e))?;
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut matching = 0usize;
+    // Settled failures the filter keeps (see "Why a settled failure needs a
+    // second look"): counted only if the engine still has them in memory.
+    let mut settled: Vec<Option<String>> = Vec::new();
     for endpoint in ["bids", "sentbids"] {
         let url = build_api_url(port, endpoint, ApiMethod::Post)?;
         let resp = client
@@ -4655,11 +4658,79 @@ pub(crate) async fn active_bids_for(
                 .unwrap_or(0)
                 > 0
             {
-                matching += 1;
+                if is_settled_failure(row) {
+                    settled.push(id);
+                } else {
+                    matching += 1;
+                }
             }
         }
     }
+    if !settled.is_empty() {
+        let url = build_api_url(port, "active", ApiMethod::Get)?;
+        let resp = client
+            .get(&url)
+            .header("Authorization", basic_auth_header(&password))
+            .send()
+            .await
+            .map_err(|e| format!("swap node request failed: {}", e))?;
+        let body = decode_api_response(resp).await?;
+        matching += count_settled_still_running(&settled, &body)?;
+    }
     Ok(matching)
+}
+
+/// The three end states upstream's `inactive_states` leaves out, by the
+/// display name `/json/bids` carries (`strBidState`): `XMR_SWAP_FAILED_REFUNDED`
+/// (17), `XMR_SWAP_FAILED_SWIPED` (18), `XMR_SWAP_FAILED` (19). The mercy
+/// states still being worked on ("sending mercy", "recovering") are not here.
+const SETTLED_FAILURE_STATES: [&str; 3] = ["Failed, refunded", "Failed, swiped", "Failed"];
+
+/// Is this `/json/bids` row a swap that already failed and settled?
+///
+/// # Why a settled failure needs a second look (2026-10-29)
+///
+/// `with_available_or_active` keeps every state not in `inactive_states`, and
+/// these three are not in it, so a swap that failed weeks ago counts as in
+/// flight for ever. The operator locked the wallet with no swap running and got
+/// "A swap is in progress, and the swap node keeps your Monero and Zano wallets
+/// open": the dev node had a refunded XMR/LTC bid (10-15), a swiped LTC/XMR bid
+/// (09-05) and a failed LTC/ZANO bid (09-13). The lock-screen count hit the
+/// same filter on 2026-09-16 and moved to `/json/active`; this per-coin count,
+/// which feeds the Lock/Forget refusal and the reserved-balance gates, did not.
+pub(crate) fn is_settled_failure(row: &serde_json::Value) -> bool {
+    row.get("bid_state")
+        .and_then(|v| v.as_str())
+        .map(|s| SETTLED_FAILURE_STATES.contains(&s))
+        .unwrap_or(false)
+}
+
+/// How many of the settled-failure bids the engine still has in progress
+/// (`/json/active`, its in-memory `swaps_in_progress`). Normally none: the
+/// engine does not reload them (`loadFromDB`). If it does hold one, it may
+/// still act on it, so it counts. A bid with no id cannot be matched and
+/// counts too: the gate must never under-count. An unreadable reply is an
+/// error, which the callers turn into a refusal.
+pub(crate) fn count_settled_still_running(
+    settled: &[Option<String>],
+    active: &serde_json::Value,
+) -> Result<usize, String> {
+    let Some(rows) = active.as_array() else {
+        return Err(format!(
+            "active did not return a list, so the in-flight count is unknown: {active}"
+        ));
+    };
+    let running: std::collections::HashSet<&str> = rows
+        .iter()
+        .filter_map(|r| r.get("bid_id").and_then(|v| v.as_str()))
+        .collect();
+    Ok(settled
+        .iter()
+        .filter(|id| match id {
+            Some(id) => running.contains(id.as_str()),
+            None => true,
+        })
+        .count())
 }
 
 /// Every live bid, on any pair — the restart-safety question.
@@ -15368,6 +15439,40 @@ Please restart with -reindex or -reindex-chainstate to recover.
         // must not manufacture a refusal out of nothing.
         assert!(!xmr_shared_wallet_in_use(false, true, None));
         assert!(!xmr_shared_wallet_in_use(true, false, None));
+    }
+
+    /// 2026-10-29: "Locked. A swap is in progress, and the swap node keeps
+    /// your Monero and Zano wallets open" with no swap running. The dev
+    /// node's `with_available_or_active` lists held these three, all settled.
+    #[test]
+    fn settled_failures_are_not_in_flight_unless_the_engine_still_runs_them() {
+        let row = |id: &str, state: &str| serde_json::json!({ "bid_id": id, "bid_state": state });
+        for state in ["Failed, refunded", "Failed, swiped", "Failed"] {
+            assert!(is_settled_failure(&row("a", state)), "{state}");
+        }
+        // Still being worked on, or not a failure: these stay in flight.
+        for state in [
+            "Failed, swiped, sending mercy",
+            "Failed, swiped, recovering",
+            "Scriptless coin locked",
+            "Sent",
+        ] {
+            assert!(!is_settled_failure(&row("a", state)), "{state}");
+        }
+        assert!(!is_settled_failure(&serde_json::json!({ "bid_id": "a" })));
+
+        let settled = vec![Some("6ad0".to_string()), Some("6a9c".to_string()), Some("6aa6".to_string())];
+        // The 10-29 case: the engine runs none of them.
+        assert_eq!(count_settled_still_running(&settled, &serde_json::json!([])).unwrap(), 0);
+        // One it does still hold counts.
+        assert_eq!(
+            count_settled_still_running(&settled, &serde_json::json!([{ "bid_id": "6a9c" }])).unwrap(),
+            1
+        );
+        // A row with no id cannot be cleared.
+        assert_eq!(count_settled_still_running(&[None], &serde_json::json!([])).unwrap(), 1);
+        // A locked engine's error object is not an empty list.
+        assert!(count_settled_still_running(&settled, &serde_json::json!({ "error": "locked" })).is_err());
     }
 
     #[test]

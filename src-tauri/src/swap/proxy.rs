@@ -239,7 +239,7 @@ async fn body_text(resp: reqwest::Response) -> Result<(u16, String, Option<u64>)
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| ProxyError::Network(e.to_string()))?;
+        .map_err(|e| ProxyError::Network(crate::http_proxy::describe_transport_error(&e)))?;
     if bytes.len() > MAX_RESPONSE_BYTES {
         return Err(ProxyError::Parse(format!(
             "response body exceeds {MAX_RESPONSE_BYTES} bytes"
@@ -363,7 +363,7 @@ async fn send_once(
     builder
         .send()
         .await
-        .map_err(|e| ProxyError::Network(e.to_string()))
+        .map_err(|e| ProxyError::Network(crate::http_proxy::describe_transport_error(&e)))
 }
 
 /// Signed POST of a JSON body. `pub(crate)` so sibling providers (the swap
@@ -396,7 +396,7 @@ pub async fn healthz(base: &str) -> Result<(u16, String), ProxyError> {
         .get(&url)
         .send()
         .await
-        .map_err(|e| ProxyError::Network(e.to_string()))?;
+        .map_err(|e| ProxyError::Network(crate::http_proxy::describe_transport_error(&e)))?;
     // These return the raw (status, body) pair and never classify, so the
     // Retry-After is not theirs to carry.
     body_text(resp).await.map(|(s, t, _)| (s, t))
@@ -413,7 +413,7 @@ pub async fn enroll(base: &str, pubkey_b64: &str) -> Result<(u16, String), Proxy
         .json(&body)
         .send()
         .await
-        .map_err(|e| ProxyError::Network(e.to_string()))?;
+        .map_err(|e| ProxyError::Network(crate::http_proxy::describe_transport_error(&e)))?;
     // These return the raw (status, body) pair and never classify, so the
     // Retry-After is not theirs to carry.
     body_text(resp).await.map(|(s, t, _)| (s, t))
@@ -432,7 +432,7 @@ pub(crate) async fn get_unsigned<R: for<'de> Deserialize<'de>>(
         .get(&url)
         .send()
         .await
-        .map_err(|e| ProxyError::Network(e.to_string()))?;
+        .map_err(|e| ProxyError::Network(crate::http_proxy::describe_transport_error(&e)))?;
     let (status, text, retry_after) = body_text(resp).await?;
     if (200..300).contains(&status) {
         serde_json::from_str(&text).map_err(|e| ProxyError::Parse(e.to_string()))
@@ -904,4 +904,20 @@ mod desk_busy_tests {
         assert_eq!(parse_retry_after(Some(" 30 ")), Some(30));
     }
 
+}
+
+#[cfg(test)]
+mod transport_error_tests {
+    /// 2026-10-29, the swap form, verbatim: `network error: error sending
+    /// request for url (https://wallet.pwnda.org/api/intents/quote)`. The
+    /// cause was dropped by `e.to_string()`, so it could not be named. Every
+    /// transport failure on this rail now goes through the same cause-chain
+    /// helper the Koios path uses (`http_proxy::describe_transport_error`).
+    #[test]
+    fn every_transport_failure_keeps_its_cause() {
+        let src = include_str!("proxy.rs");
+        let needle = ["ProxyError::Network(e", ".to_string())"].concat();
+        assert!(!src.contains(&needle), "a reqwest error is flattened to its bare Display");
+        assert!(src.matches("describe_transport_error(&e)").count() >= 5);
+    }
 }
