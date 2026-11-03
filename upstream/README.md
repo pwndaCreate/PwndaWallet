@@ -10,9 +10,10 @@ re-fetch deterministically from the pin table below on any machine.
 
 ## The pin (Phase-0 "pin an upstream release tag" — recorded 2026-08-15)
 
-> ## v0.19.1 + p39 — STAGED, not deployed (2026-10-29)
+> ## v0.19.1 + p40 — STAGED, not deployed (2026-10-29; +p40 2026-11-02)
 >
-> `pwnda-grove 0.19.1+p39`, staged on both platforms from copies of the deployed
+> `pwnda-grove 0.19.1+p40` (0044 added 2026-11-02 after the regtest matrices found
+> ZEPH/ZANO lacked `blocks_target`), staged on both platforms from copies of the deployed
 > runtimes, with the three wheels that moved swapped in (basicswap, pycryptodome
 > 4.0.0, python-gnupg 0.5.7): `.swap-sidecar-work/bump-v0.19.1/runtime` (Windows) and
 > `.swap-sidecar-work/bump-v0.19.1/linux-runtime` (Linux, `cp -a` inside WSL). Both

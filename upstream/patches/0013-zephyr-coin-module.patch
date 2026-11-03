@@ -89,6 +89,17 @@ only. Not `git apply`-safe with this padding (git's own parser would insert
 a literal blank line instead of restoring an implicit trailing newline);
 this patch's applier is scripts/apply-engine-patches.mjs, not git apply.
 
+Revised 2026-11-02 for basicswap v0.19.1
+(de61f913cbe7c9289dcc735df505daa6f8b19385): ZEPHInterface._openWallet
+overrides XMRInterface's, and v0.19.1's version started doing two things the
+override did not: it resets the cached isChainSynced verdict on every open,
+and on regtest turns on a one-second auto_refresh in place of the blocking
+`refresh` calls upstream removed (2446a847). The override now does both. Found
+by the v0.19.1 ZEPH regtest matrix: 9 of 14 swap tests raised `TemporaryError:
+Zephyr wallet is syncing` from estLockTxsFee.
+verify-xmr-security-inheritance.py now checks both on any ZEPH override. The
+diff below is regenerated.
+
 Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385)
 Marker: PWNDA-PATCH-13
 ---
@@ -181,7 +192,7 @@ diff --git a/basicswap/interface/zephyr/zephyr.py b/basicswap/interface/zephyr/z
 new file mode 100644
 --- /dev/null
 +++ b/basicswap/interface/zephyr/zephyr.py
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,167 @@
 +# -*- coding: utf-8 -*-
 +
 +# Copyright (c) 2026 The Basicswap developers
@@ -321,6 +332,16 @@ new file mode 100644
 +    # to daemon" allow startup against a busy daemon; on any other failure,
 +    # store+close then reopen once.
 +    def _openWallet(self, filename):
++        # PWNDA-PATCH-13 (v0.19.1): XMRInterface._openWallet now drops its
++        # cached isChainSynced verdict on every open, and on regtest turns on a
++        # one-second auto_refresh in place of the blocking `refresh` calls
++        # upstream removed (2446a847). This override must do both. Without the
++        # reset, a "synced" verdict for one wallet outlived a switch to
++        # another, and v0.19.1 consults that verdict before reporting coin B
++        # missing (79259cf6). Without auto_refresh a regtest ZEPH wallet
++        # trailed its daemon and every ZEPH lock-fee estimate raised "Zephyr
++        # wallet is syncing" (the v0.19.1 regtest matrix, 2026-11-02).
++        self._chain_synced_until = 0
 +        params = {"filename": filename}
 +        if self._wallet_password is not None:
 +            params["password"] = self._wallet_password
@@ -336,6 +357,8 @@ new file mode 100644
 +            except Exception:
 +                pass
 +            self.rpc_wallet("open_wallet", params)
++        if self._network == "regtest":
++            self.rpc_wallet("auto_refresh", {"enable": True, "period": 1})
 +
 diff --git a/basicswap/interface/zephyr/core.py b/basicswap/interface/zephyr/core.py
 new file mode 100644

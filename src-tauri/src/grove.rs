@@ -147,7 +147,9 @@ pub const EXPECTED_UPSTREAM_VERSION: &str = "0.19.1";
 /// of the v0.19.1 engine surface) and 0043 (BCH's own electrum header chain)
 /// were added (+2). 0010 shrank but stays. The level is a count of files, so
 /// a retirement lowers it; the upstream version in the id is what moved.
-pub const EXPECTED_PATCH_LEVEL: u32 = 39;
+/// 39 -> 40 on 2026-11-02: 0044 (ZEPH and ZANO declare `blocks_target`, which
+/// v0.19.1 reads for every coin B; found by the regtest matrices).
+pub const EXPECTED_PATCH_LEVEL: u32 = 40;
 
 /// The identifier this build expects a correctly-patched runtime to carry,
 /// e.g. `pwnda-grove 0.18.5+p26`.

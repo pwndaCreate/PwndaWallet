@@ -1,0 +1,75 @@
+Grove PATCH-44: ZEPH and ZANO declare blocks_target, which v0.19.1 reads for every coin B
+
+Found 2026-11-02 by the v0.19.1 regtest matrices, after every offline gate had
+passed. Nothing had been deployed.
+
+WHAT WAS WRONG
+
+v0.19.1 sizes the margin a coin-B lock needs before the coin-A refund
+timelock from the coin's block time: BasicSwap.getConfirmAllowance reads
+ci.chainparams()["blocks_target"], via getBLockMinMargin in
+sendXmrBidCoinBLockTx. Every upstream coin declares blocks_target. The ZEPH
+and ZANO chainparams Grove writes (PATCH-13, PATCH-15) did not, so every ZEPH
+and ZANO coin-B lock raised
+
+    KeyError: 'blocks_target'
+
+and the bid went to BID_ERROR. 22 occurrences in the ZEPH matrix and 2 in the
+ZANO matrix before it was stopped. A clean rebase, pyflakes, the signature
+audit and the seventeen invariant suites all passed over it: a dictionary key
+is invisible to each of them.
+
+THE FIX
+
+blocks_target in both chainparams: ZEPH 120 s (Monero's two-minute target,
+which Zephyr kept), ZANO 60 s (PoW and PoS blocks alternate at two minutes
+each, one block a minute overall).
+
+Verification: scripts/swap/verify-paired-coin-sites.py Pair 5b. Any key the
+engine subscripts from chainparams() that every upstream coin declares must be
+declared by ZEPH and ZANO too. It fails on v0.19.1 + PATCH-1..43
+(missing: ['blocks_target'] for both) and passes with this patch. Then the
+ZEPH and ZANO regtest matrices.
+
+Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385), after PATCH-43.
+Marker: PWNDA-PATCH-44
+---
+diff --git a/basicswap/interface/zano/chainparams.py b/basicswap/interface/zano/chainparams.py
+index da0e143..522ed6f 100644
+--- a/basicswap/interface/zano/chainparams.py
++++ b/basicswap/interface/zano/chainparams.py
+@@ -41,6 +41,15 @@ params = {
+         # "neroswap.com": N/A  # not listed on neroswap
+     },
+     "client": "zano",
++    # PWNDA-PATCH-44: seconds per block. v0.19.1 reads chainparams()["blocks_target"]
++    # for every coin B to size the margin a lock needs before the refund
++    # timelock (BasicSwap.getConfirmAllowance, via getBLockMinMargin). Every
++    # upstream coin declares it; without it every ZANO coin-B lock raised
++    # KeyError: 'blocks_target' in sendXmrBidCoinBLockTx and the bid went to
++    # BID_ERROR (found by the v0.19.1 regtest matrix, 2026-11-02).
++    # Zano alternates PoW and PoS blocks, two-minute targets each, so the
++    # chain averages one block a minute.
++    "blocks_target": 60,
+     "decimal_places": 12,
+     "mainnet": {
+         "rpcport": 11211,
+diff --git a/basicswap/interface/zephyr/chainparams.py b/basicswap/interface/zephyr/chainparams.py
+index d519337..a5b76d1 100644
+--- a/basicswap/interface/zephyr/chainparams.py
++++ b/basicswap/interface/zephyr/chainparams.py
+@@ -46,6 +46,14 @@ params = {
+         # "neroswap.com": N/A  # not listed on neroswap
+     },
+     "client": "zephyr",
++    # PWNDA-PATCH-44: seconds per block. v0.19.1 reads chainparams()["blocks_target"]
++    # for every coin B to size the margin a lock needs before the refund
++    # timelock (BasicSwap.getConfirmAllowance, via getBLockMinMargin). Every
++    # upstream coin declares it; without it every ZEPH coin-B lock raised
++    # KeyError: 'blocks_target' in sendXmrBidCoinBLockTx and the bid went to
++    # BID_ERROR (found by the v0.19.1 regtest matrix, 2026-11-02).
++    # Zephyr is a Monero fork with Monero's two-minute block target.
++    "blocks_target": 60 * 2,
+     "decimal_places": 12,
+     "mainnet": {
+         "rpcport": 17767,

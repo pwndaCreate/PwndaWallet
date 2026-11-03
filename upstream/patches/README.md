@@ -15,7 +15,8 @@ files as of 2026-09-15 (`+p36`)~~ ~~Thirty-eight files as of 2026-09-17 (`+p37`)
 (`+p40`)~~ **Forty files as of 2026-10-29 (`+p39`); the series was rebased onto
 v0.19.1 that day, which RETIRED three patches upstream made unnecessary (0009,
 0029, 0034 — see "Retired" below), cut 0010 to its half upstream still needs,
-and added 0042 and 0043**. Numbers are never reused, so the series now has gaps.
+and added 0042 and 0043; 0044 followed on 2026-11-02 (forty-one files,
+`+p40`)**. Numbers are never reused, so the series now has gaps.
 The group prose below stops at 12. It has been drifting since 0020 and this note is
 not a fix for that — it is a pointer to the authority, which is the series itself:
 
@@ -25,12 +26,21 @@ node scripts/apply-engine-patches.mjs --check --target <runtime>
 
 That prints every patch, whether it is present, and the engine level it adds up
 to. One patch is EXEMPT (0022 touches only `tests/`, which an assembled runtime
-does not ship), so forty files yield `+p39`. `src-tauri/src/grove.rs`'s
+does not ship), so forty-one files yield `+p40`. `src-tauri/src/grove.rs`'s
 `EXPECTED_PATCH_LEVEL` is pinned to that count by
 `grove::tests::expected_patch_level_matches_the_series`, which recomputes it from
 this directory — so the number cannot drift silently even while this prose does.
 
-The newest are **0042-zano-v0191-engine-surface.patch** and
+The newest is **0044-cn-follower-blocks-target.patch** (`+p40`, 2026-11-02),
+found by the v0.19.1 regtest matrices after every offline gate had passed:
+v0.19.1 reads `chainparams()["blocks_target"]` for every coin B
+(`getConfirmAllowance`), every upstream coin declares it, and the ZEPH/ZANO
+chainparams Grove writes did not, so every ZEPH and ZANO coin-B lock raised
+`KeyError: 'blocks_target'` and went to `BID_ERROR`.
+`verify-paired-coin-sites.py` Pair 5b now holds every key the engine reads to
+the Grove coins.
+
+Before it, **0042-zano-v0191-engine-surface.patch** and
 **0043-bch-electrum-header-net.patch** (`+p39`, 2026-10-29), both found evaluating
 the bump to v0.19.1, before anything ran. 0042: v0.19.1 calls methods on every
 `xmr_based_coins` member that `ZanoInterface` (a `CoinInterface`, not an
