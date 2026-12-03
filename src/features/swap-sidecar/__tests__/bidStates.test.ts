@@ -72,6 +72,9 @@ const EXPECTED: Record<BidStage, BidStateName[]> = {
     "XMR_SWAP_FAILED_SWIPED_SENDING_MERCY",
     "XMR_SWAP_FAILED_SWIPED_USING_MERCY",
   ],
+  // v0.19.2's 41: the scriptless leg's XMR_SWAP_FAILED once chain B is known
+  // to hold nothing of this node's. Terminal, and no refund is promised.
+  "nothing-locked": ["XMR_SWAP_FAILED_NOTHING_TO_RECOVER"],
   cancelled: ["BID_ABANDONED", "BID_EXPIRED", "BID_REJECTED", "SWAP_TIMEDOUT"],
   "needs-attention": [
     "XMR_SWAP_FAILED",
@@ -97,11 +100,12 @@ const EXPECTED: Record<BidStage, BidStateName[]> = {
 };
 
 describe("the protocol enum", () => {
-  it("carries all 38 BidStates members with upstream's own ids", () => {
+  it("carries all 39 BidStates members with upstream's own ids", () => {
     // 34 through v0.18.4; v0.18.5 added the four SWIPED_*_MERCY states at
-    // 36-39. Upstream skips 35 -- the ids are NOT contiguous past 34, which is
-    // why the contiguity assertion below stops there.
-    expect(ALL_BID_STATE_NAMES).toHaveLength(38);
+    // 36-39; v0.19.2 added XMR_SWAP_FAILED_NOTHING_TO_RECOVER at 41. Upstream
+    // skips 35 and 40 -- the ids are NOT contiguous past 34, which is why the
+    // contiguity assertion below stops there.
+    expect(ALL_BID_STATE_NAMES).toHaveLength(39);
     expect(BID_STATE_IDS.BID_SENT).toBe(1);
     expect(BID_STATE_IDS.SWAP_COMPLETED).toBe(8);
     expect(BID_STATE_IDS.XMR_SWAP_FAILED_REFUNDED).toBe(17);
@@ -111,9 +115,11 @@ describe("the protocol enum", () => {
     // what the range check existed to catch (a state silently dropped from the
     // mirror) without pretending the enum is dense when it is not.
     const ids = ALL_BID_STATE_NAMES.map((n) => BID_STATE_IDS[n]);
-    const expected = [...Array.from({ length: 34 }, (_, i) => i + 1), 36, 37, 38, 39];
+    const expected = [...Array.from({ length: 34 }, (_, i) => i + 1), 36, 37, 38, 39, 41];
     expect(ids).toEqual(expected);
     expect(ids).not.toContain(35);
+    expect(ids).not.toContain(40);
+    expect(BID_STATE_IDS.XMR_SWAP_FAILED_NOTHING_TO_RECOVER).toBe(41);
   });
 });
 

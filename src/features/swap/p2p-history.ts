@@ -175,6 +175,9 @@ const STAGE_HISTORY: Readonly<Record<BidStage, SwapHistoryStatus>> = {
   // Ended before any funds were committed. Nothing was refunded, because
   // nothing was locked; the details say "Cancelled" in words.
   cancelled: "failed",
+  // State 41 (v0.19.2+): the other user refunded before this node's coin was
+  // locked. Nothing of this side's moved, so nothing was refunded either.
+  "nothing-locked": "failed",
   // Not terminal on purpose: a timelock refund can still be ahead of it.
   "needs-attention": "pending",
   internal: "pending",

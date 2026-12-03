@@ -82,6 +82,7 @@ export function trackerIndexForStage(stage: string | null | undefined): number {
     case "done":
     case "refunded":
     case "cancelled":
+    case "nothing-locked":
     case "counterparty-recovered":
       return 5;
     default:

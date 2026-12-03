@@ -218,6 +218,10 @@ const HOP1_STAGE_READING: Readonly<Record<BidStage, Hop1Reading>> = {
   // with no leg says this (state 18); {@link nextHop1Step} waits for the leg.
   "counterparty-recovered": "unwound",
   recovering: "running",
+  // State 41: the other user took its coin back before this node locked. No
+  // LTC, nothing of the user's moved, and nobody to re-bid (this maker DID
+  // answer), so hop 1 is unwound, not unanswered.
+  "nothing-locked": "unwound",
   cancelled: "unanswered",
   // Not terminal: a timelock refund can still be ahead of it.
   "needs-attention": "running",

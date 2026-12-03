@@ -244,6 +244,10 @@ const EXPECTED: Record<BidStateName, Triple> = {
   XMR_SWAP_FAILED_SWIPED_USING_MERCY: ["pending", "pending", "pending"],
   XMR_SWAP_FAILED_SWIPED_MERCY_UNUSED: ["failed", "failed", "failed"],
   XMR_SWAP_FAILED_SWIPED_SENDING_MERCY: ["pending", "pending", "pending"],
+  // v0.19.2's 41: the other user refunded before this node's coin was locked.
+  // Nothing of this side's moved and nothing was refunded: "failed", like a
+  // bid that ended before anything was committed.
+  XMR_SWAP_FAILED_NOTHING_TO_RECOVER: ["failed", "failed", "failed"],
 };
 
 describe("p2pBidStateToHistoryStatus: every state the tracker knows", () => {

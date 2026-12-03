@@ -114,7 +114,10 @@ export type BidStateName =
   | "XMR_SWAP_FAILED_SWIPED_USED_MERCY"
   | "XMR_SWAP_FAILED_SWIPED_USING_MERCY"
   | "XMR_SWAP_FAILED_SWIPED_MERCY_UNUSED"
-  | "XMR_SWAP_FAILED_SWIPED_SENDING_MERCY";
+  | "XMR_SWAP_FAILED_SWIPED_SENDING_MERCY"
+  // v0.19.2 — an XMR_SWAP_FAILED bid whose chain-B rescan found that this
+  // node's coin was never locked. Terminal (upstream's `inactive_states`).
+  | "XMR_SWAP_FAILED_NOTHING_TO_RECOVER";
 
 /** Name → the integer upstream puts in `bid_state_ind`. */
 export const BID_STATE_IDS: Readonly<Record<BidStateName, number>> = {
@@ -157,6 +160,8 @@ export const BID_STATE_IDS: Readonly<Record<BidStateName, number>> = {
   XMR_SWAP_FAILED_SWIPED_USING_MERCY: 37,
   XMR_SWAP_FAILED_SWIPED_MERCY_UNUSED: 38,
   XMR_SWAP_FAILED_SWIPED_SENDING_MERCY: 39,
+  // 40 is absent upstream too.
+  XMR_SWAP_FAILED_NOTHING_TO_RECOVER: 41,
 };
 
 /**
@@ -203,6 +208,7 @@ export const BID_STATE_WIRE_LABELS: Readonly<Record<BidStateName, string>> = {
   XMR_SWAP_FAILED_SWIPED_USING_MERCY: "Failed, swiped, recovering",
   XMR_SWAP_FAILED_SWIPED_MERCY_UNUSED: "Failed, swiped, mercy unused",
   XMR_SWAP_FAILED_SWIPED_SENDING_MERCY: "Failed, swiped, sending mercy",
+  XMR_SWAP_FAILED_NOTHING_TO_RECOVER: "Failed, nothing to recover",
 };
 
 /** Every state name, in protocol-id order. Useful for exhaustiveness tests. */
@@ -249,6 +255,7 @@ export type BidStage =
   | "claimed-after-swipe"
   | "counterparty-recovered"
   | "recovering"
+  | "nothing-locked"
   | "cancelled"
   | "needs-attention"
   | "internal"
@@ -499,6 +506,25 @@ export const BID_STAGES: Readonly<Record<BidStage, BidStageInfo>> = {
     terminal: false,
     surface: true,
   },
+  // XMR_SWAP_FAILED_NOTHING_TO_RECOVER (41), new in v0.19.2. Upstream sets
+  // XMR_SWAP_FAILED in one place only: on the scriptless leg, when "Other side
+  // refunded before swap lock tx was sent" (v0.19.4 `basicswap.py:11179`). 41
+  // follows once the chain-B rescan confirms this node's coin was never locked
+  // (`:9629-9631`). So the coin this user was selling never left their wallet,
+  // and there is no refund to wait for: saying "the timelock returns your
+  // funds" here would promise something that cannot happen. Not `cancelled`
+  // either: that stage drives the "the maker never answered" handling (offer
+  // cooldown, automatic re-bid), and this maker answered, locked, and took its
+  // coin back.
+  "nothing-locked": {
+    stage: "nothing-locked",
+    label: "Ended, nothing locked",
+    description:
+      "The other user took their coin back before your side was locked. Your node checked the chain: none of your coin was ever locked, so there is nothing to recover and nothing was lost.",
+    severity: "normal",
+    terminal: true,
+    surface: true,
+  },
   cancelled: {
     stage: "cancelled",
     label: "Cancelled",
@@ -591,6 +617,8 @@ export const BID_STATE_STAGES: Readonly<Record<BidStateName, BidStage>> = {
   // name" and mapped to `refunded`. Only the scripted leg reaches 36, so this
   // neutral entry IS that leg's reading. See `claimed-after-swipe` above.
   XMR_SWAP_FAILED_SWIPED_USED_MERCY: "claimed-after-swipe",
+  // Ended with nothing of this node's locked (v0.19.2+). See `nothing-locked`.
+  XMR_SWAP_FAILED_NOTHING_TO_RECOVER: "nothing-locked",
   // Cancelled / expired
   BID_ABANDONED: "cancelled",
   BID_EXPIRED: "cancelled",

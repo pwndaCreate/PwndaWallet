@@ -202,6 +202,7 @@ type MockScenario =
   | "swap_sidecar_stuck"
   | "swap_refunding"
   | "swap_swiped"
+  | "swap_nothing_to_recover"
   | "utxo_change_stranded";
 
 
@@ -609,6 +610,7 @@ function scenario(): MockScenario {
   if (raw === "swap_sidecar_stuck") return "swap_sidecar_stuck";
   if (raw === "swap_refunding") return "swap_refunding";
   if (raw === "swap_swiped") return "swap_swiped";
+  if (raw === "swap_nothing_to_recover") return "swap_nothing_to_recover";
   if (raw === "utxo_change_stranded") return "utxo_change_stranded";
   return "idle";
 }
@@ -644,6 +646,7 @@ function walletFunded(): boolean {
     s === "swap_sidecar_stuck" ||
     s === "swap_refunding" ||
     s === "swap_swiped" ||
+    s === "swap_nothing_to_recover" ||
     // The projected-balance fixture is funded ON PURPOSE: the Mine tab's
     // SIMPLE hero multiplies a MINED XMR BALANCE by a convert rate, so a
     // scenario with mining but no balance (which is what
@@ -829,6 +832,7 @@ function pluginStore(cmd: string, args: any): unknown {
           s === "swap_sidecar_stuck" ||
           s === "swap_refunding" ||
           s === "swap_swiped" ||
+          s === "swap_nothing_to_recover" ||
           s === "swap_sidecar_idle"
         ) {
           return [Date.now() - 3 * 86_400_000, true];
@@ -3853,7 +3857,8 @@ function sidecar(): SidecarMockState {
       s === "swap_sidecar_active" ||
       s === "swap_sidecar_stuck" ||
       s === "swap_refunding" ||
-      s === "swap_swiped";
+      s === "swap_swiped" ||
+      s === "swap_nothing_to_recover";
     const enabled = active || s === "swap_sidecar_idle";
     sidecarState = {
       optedIn: enabled,
@@ -4353,7 +4358,9 @@ function sidecarBids(): unknown[] {
           bid_state:
             scenario() === "swap_swiped"
               ? "Failed, swiped"
-              : "Script pre-refund tx in chain",
+              : scenario() === "swap_nothing_to_recover"
+                ? "Failed, nothing to recover"
+                : "Script pre-refund tx in chain",
           addr_from: "pwndaSandboxBidderAddrXXXXXXXXXXXXX",
           addr_to: o.addr_to,
           tx_state_a: "Confirmed",
@@ -4384,10 +4391,15 @@ function sidecarBids(): unknown[] {
   ];
 }
 
-/** The two scenarios whose bid has left the happy arc for a timelock. */
+/** The scenarios whose bid has left the happy arc for a timelock.
+ *  `swap_nothing_to_recover` (v0.19.2's state 41) is the same LTC-for-XMR bid
+ *  with this node on the scriptless leg, at the moment the other user's
+ *  refund landed BEFORE this node's XMR lock went out: upstream sets
+ *  XMR_SWAP_FAILED there ("Other side refunded before swap lock tx was
+ *  sent"), then 41 once its chain-B rescan finds nothing of this node's. */
 function onTimelockPath(): boolean {
   const s = scenario();
-  return s === "swap_refunding" || s === "swap_swiped";
+  return s === "swap_refunding" || s === "swap_swiped" || s === "swap_nothing_to_recover";
 }
 
 /** `describeBid(..., for_api=True)` (ui/util.py:353-402). Same mid-swap state
@@ -4400,6 +4412,7 @@ function sidecarBidDetail(bidId: string): unknown {
   const s = scenario();
   const timelock = onTimelockPath();
   const swiped = s === "swap_swiped";
+  const nothingLocked = s === "swap_nothing_to_recover";
 
   // The two timelock scenarios are a byte-level reproduction of the live
   // 2026-09-08 bid `000000006a9c9d96...`: LTC offered for XMR, this node the
@@ -4452,11 +4465,21 @@ function sidecarBidDetail(bidId: string): unknown {
         ? "Error"
         : swiped
           ? "Failed, swiped"
-          : s === "swap_refunding"
-            ? "Script pre-refund tx in chain"
-            : "Scriptless coin locked",
+          : nothingLocked
+            ? "Failed, nothing to recover"
+            : s === "swap_refunding"
+              ? "Script pre-refund tx in chain"
+              : "Scriptless coin locked",
     bid_state_ind:
-      s === "swap_sidecar_stuck" ? 23 : swiped ? 18 : s === "swap_refunding" ? 14 : 11,
+      s === "swap_sidecar_stuck"
+        ? 23
+        : swiped
+          ? 18
+          : nothingLocked
+            ? 41
+            : s === "swap_refunding"
+              ? 14
+              : 11,
     state_description:
       s === "swap_sidecar_stuck"
         ? "Bid error, check events for details"
@@ -4466,7 +4489,10 @@ function sidecarBidDetail(bidId: string): unknown {
           // handed to the side that was just paid, which is why the tracker
           // suppresses it here (`nodeProseIsOtherLegsStory`).
           ? "Swap failed, the other party claimed the refund"
-          : s === "swap_refunding"
+          : nothingLocked
+            // Upstream's own prose for 41 (v0.19.4 ui/util.py describeBid).
+            ? "Swap failed, nothing was locked to recover"
+            : s === "swap_refunding"
             ? "Pre-refund tx in chain, waiting for offerer to redeem or locktime to expire"
             : "Both lock txs confirmed, waiting for offerer to release the LTC lock tx",
     itx_state: "Confirmed",
@@ -4776,6 +4802,11 @@ function sandboxTxns(bidId: string): { type: string; txid: string; confirms?: nu
   const s = scenario();
   const locks = [tx("Chain A Lock", 30), tx("Chain B Lock", 12)];
   if (s === "swap_refunding") return [...locks, tx("Chain A Lock Refund Tx")];
+  // State 41: the other user's chain-A lock went to its refund before this
+  // node locked chain B, so there is no "Chain B Lock" row at all.
+  if (s === "swap_nothing_to_recover") {
+    return [tx("Chain A Lock", 30), tx("Chain A Lock Refund Tx"), tx("Chain A Lock Refund Spend Tx")];
+  }
   if (s === "swap_swiped") {
     return [...locks, tx("Chain A Lock Refund Tx"), tx("Chain A Lock Refund Swipe Tx")];
   }
@@ -4795,9 +4826,9 @@ function sidecarBidTxns(bidId: string): unknown {
 }
 
 /** `/json/coins` (js_coins, js_server.py:103-131). Ids are upstream's `Coins`
- *  IntEnum (PART=1, LTC=3, XMR=6); ZEPH carries a placeholder id from the
- *  900+ fork band the execution plan reserves (§ Phase 0 "Coin-id band" — the
- *  real number is recorded in the harness README once picked). */
+ *  IntEnum (PART=1, LTC=3, XMR=6). ZEPH is 901, Grove's real id since the
+ *  v0.19.4 engine (PWNDA-PATCH-14/45): upstream gave its old id 19 to ETH in
+ *  v0.19.2, and Grove's coins now live in the 900-999 band. */
 function sidecarCoins(): unknown[] {
   const st = sidecar();
   const on = st.phase === "healthy";

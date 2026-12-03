@@ -60,6 +60,7 @@ pub const TERMINAL_UNSETTLED: &[i64] = &[
     31, // BID_EXPIRED
     36, // XMR_SWAP_FAILED_SWIPED_USED_MERCY
     38, // XMR_SWAP_FAILED_SWIPED_MERCY_UNUSED
+    41, // XMR_SWAP_FAILED_NOTHING_TO_RECOVER (v0.19.2) — the counterparty refunded before our coin was locked
 ];
 
 /// Will this bid never reach [`SWAP_COMPLETED`]?
@@ -503,7 +504,7 @@ mod tests {
     /// times per swap.
     #[test]
     fn only_swap_completed_is_chargeable() {
-        for state in 0..=40i64 {
+        for state in 0..=41i64 {
             let d = decide(&bid(state, "LTC", "1", "XMR", "0.1"));
             if state == SWAP_COMPLETED {
                 assert!(charged(&d).is_some(), "state {state} must charge");
@@ -530,6 +531,7 @@ mod tests {
             (37, "XMR_SWAP_FAILED_SWIPED_USING_MERCY"),
             (38, "XMR_SWAP_FAILED_SWIPED_MERCY_UNUSED"),
             (39, "XMR_SWAP_FAILED_SWIPED_SENDING_MERCY"),
+            (41, "XMR_SWAP_FAILED_NOTHING_TO_RECOVER"),
         ] {
             let d = decide(&bid(state, "LTC", "10", "XMR", "1"));
             assert!(charged(&d).is_none(), "{what} ({state}) must not be charged: {d:?}");
