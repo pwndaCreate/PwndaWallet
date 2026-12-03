@@ -51,39 +51,49 @@ Each case has a negative control: a ValueError must still error the bid.
 Upstream candidate: possibly. Upstream can hit it too, whenever a coin is removed
 from basicswap.json while one of its bids is in progress.
 
+Rebased 2026-12-01 onto basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0), and MOVED. Upstream's 44b07ab1 replaced loadFromDB's inline activation with activateBidOrRetry and a `_activate_retry` set, re-tried every check_progress_seconds for transient errors. InactiveCoin is still fatal there: isBidTransientError calls self.ci(), which raises it again, and returns False. So the deferral now lives inside activateBidOrRetry, ahead of the transient branch, and covers both callers (loadFromDB and retryBidActivation). Deliberately NOT routed into the retry set: a parked Grove coin is `connection_type: none` until the node restarts, so in-session retries could never succeed (decision D5, [[grove-v0.19.4-upgrade-plan]]). The checkQueuedActions hunk is unchanged. Mandatory on this base: v0.19.4's data step 11 sets in_progress = 1 on every active XMR_SWAP_FAILED bid, so without this a ZANO/ZEPH bid on a vault-locked start goes to BID_ERROR. The diff below is regenerated.
+
 diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
+index 7c1e467..09687b0 100644
 --- a/basicswap/basicswap.py
 +++ b/basicswap/basicswap.py
-@@ -3927,4 +3927,26 @@
-                     try:
-                         self.activateBid(cursor, bid)
-+                    except InactiveCoin as ex:
-+                        # PWNDA-PATCH-36: a coin that is not active THIS session
-+                        # (a Grove host-wallet coin parks while the vault is
-+                        # locked) defers the bid; it is not a broken bid. The
-+                        # handler below sets BID_ERROR and runs deactivateBid,
-+                        # which DELETEs the bid's queued actions -- on
-+                        # 2026-09-13 that retired a ZANO lock retry nothing ever
-+                        # re-queued, and the swap waited for a refund. Leave the
-+                        # bid and its actions for the next start.
-+                        self.swaps_in_progress.pop(bid.bid_id, None)
-+                        coin_name = Coins(ex.coinid).name
-+                        self.log.warning(
-+                            f"Deferring bid {self.log.id(bid.bid_id)}: {coin_name} is not "
-+                            "active this session (PWNDA-PATCH-36)"
-+                        )
-+                        self.logEvent(
-+                            Concepts.BID,
-+                            bid.bid_id,
-+                            EventLogTypes.ERROR,
-+                            f"Activation deferred: {coin_name} is not active this session",
-+                            cursor,
-+                        )
-                     except Exception as ex:
-                         self.logException(f"Failed to activate bid! Error: {ex}")
-@@ -11491,7 +11512,18 @@
-                 except TemporaryError as ex:
-                     self.log.warning(
+@@ -4135,6 +4135,35 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
+         try:
+             self.activateBid(cursor, bid)
+             self._activate_retry.discard(bid.bid_id)
++        except InactiveCoin as ex:
++            # PWNDA-PATCH-36: a coin that is not active THIS session (a Grove
++            # host-wallet coin parks while the vault is locked) defers the bid;
++            # it is not a broken bid. The handler below sets BID_ERROR and runs
++            # deactivateBid, which DELETEs the bid's queued actions -- on
++            # 2026-09-13 that retired a ZANO lock retry nothing ever re-queued,
++            # and the swap waited for a refund. Leave the bid and its actions
++            # for the next start.
++            #
++            # Not the retry set below: isBidTransientError returns False here
++            # (it calls self.ci(), which raises InactiveCoin again), and a
++            # parked Grove coin is `connection_type: none` until the node
++            # restarts, so re-activating every check_progress_seconds could
++            # never succeed. The supervisor's unpark restart is what brings the
++            # coin back; it reads /json/active, which no longer lists this bid.
++            self.swaps_in_progress.pop(bid.bid_id, None)
++            self._activate_retry.discard(bid.bid_id)
++            coin_name = Coins(ex.coinid).name
++            self.log.warning(
++                f"Deferring bid {self.log.id(bid.bid_id)}: {coin_name} is not "
++                "active this session (PWNDA-PATCH-36)"
++            )
++            self.logEvent(
++                Concepts.BID,
++                bid.bid_id,
++                EventLogTypes.ERROR,
++                f"Activation deferred: {coin_name} is not active this session",
++                cursor,
++            )
+         except Exception as ex:
+             if self.isBidTransientError(bid.bid_id, ex, cursor):
+                 # The bid and its queued actions stay as they are until it activates
+@@ -12521,6 +12550,17 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                          f"checkQueuedActions temporary error for {self.log.id(linked_id)}: {ex}"
                      )
                      retry_action_ids.append(action_id)
@@ -100,3 +110,4 @@ diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
 +                    retry_action_ids.append(action_id)
                  except Exception as ex:
                      err_msg = f"checkQueuedActions failed: {ex}"
+                     self.logException(err_msg)

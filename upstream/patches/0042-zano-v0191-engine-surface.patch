@@ -51,7 +51,7 @@ engine's unlockWallet keywords) and verify-paired-coin-sites.py Pair 5 (every
 method the engine calls on an xmr_based coin, on the spend path it routes
 ZANO down). Both fail on v0.19.1 + PATCH-1..41 without this patch.
 
-Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385), after PATCH-41.
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0), after PATCH-41.
 Marker: PWNDA-PATCH-42
 ---
 diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py

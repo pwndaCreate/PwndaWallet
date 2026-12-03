@@ -41,7 +41,7 @@ Spending legacy inputs needs PATCH 6 (the signer is witness-only upstream);
 the transport is PATCH 4. Not an upstream-PR candidate: who owns the wallet's
 keys, and in which encoding, is an embedder's question.
 
-Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385)
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0)
 Marker in patched source: PWNDA-PATCH-3
 ---
  basicswap/wallet_manager.py | 151 ++++++++++

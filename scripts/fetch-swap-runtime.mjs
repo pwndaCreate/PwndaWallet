@@ -95,8 +95,8 @@ const LOG = "[swap-runtime]";
 
 // Upstream source pins. These MUST match upstream/README.md's pin table — that
 // file is the human-readable copy of the same contract.
-const PIN_BASICSWAP_TAG = "v0.19.1";
-const PIN_BASICSWAP_COMMIT = "de61f913cbe7c9289dcc735df505daa6f8b19385";
+const PIN_BASICSWAP_TAG = "v0.19.4";
+const PIN_BASICSWAP_COMMIT = "02f02e0d2f7a23b118886f0dca742c25e18e0ba0";
 const PIN_COINCURVE_TAG = "basicswap_v0.4";
 const PIN_COINCURVE_COMMIT = "ff375ce4ac551afc99f359da784ffceeda03203f";
 
@@ -199,23 +199,24 @@ const PYPI_WHEELS = [
   },
   {
     name: "pycryptodome",
-    // 3.23.0 -> 4.0.0 with basicswap v0.19.1's requirements.txt (2026-10-29).
-    // Hashes: PyPI's published digests, and the same values from sha256sum of
-    // the downloaded files. manylinux2014 keeps the Linux floor where pyzmq
-    // already sets it (glibc 2.28).
-    version: "4.0.0",
+    // 4.0.0 -> 4.6.0 with basicswap v0.19.4's requirements.txt (2026-12-01).
+    // Each hash agreed three ways: PyPI's published digest, sha256sum of the
+    // downloaded file, and upstream's own requirements.txt hash set.
+    // manylinux2014 keeps the Linux floor where pyzmq already sets it
+    // (glibc 2.28). Previously 4.0.0 (v0.19.1, 2026-10-29), 3.23.0 before.
+    version: "4.6.0",
     ...(IS_WIN
       ? {
-          file: "pycryptodome-4.0.0-cp39-abi3-win_amd64.whl",
-          url: "https://files.pythonhosted.org/packages/5a/ba/c86194cb41d374837988161242af4217db5a10c9bc93e4136373bf5c07c6/pycryptodome-4.0.0-cp39-abi3-win_amd64.whl",
-          sha256: "077819384ceb90461af9c398c1dfdb7da01a6e17b7c98817831404fb5bd93c1f",
-          bytes: 1210289,
+          file: "pycryptodome-4.6.0-cp39-abi3-win_amd64.whl",
+          url: "https://files.pythonhosted.org/packages/f3/10/f375e028f5e3b10b4858010ffa391e66c7b61a410284bdc3e0f351edefc7/pycryptodome-4.6.0-cp39-abi3-win_amd64.whl",
+          sha256: "0500c66f8cc33db5450f24aedd10a6e430e4d83c377dbd8ca0e845ae27b4312f",
+          bytes: 1898936,
         }
       : {
-          file: "pycryptodome-4.0.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
-          url: "https://files.pythonhosted.org/packages/55/fa/b3976fde0b81ae42b98151c7b155a986f8ecd1f9cedabcbbdcd4c2063f04/pycryptodome-4.0.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
-          sha256: "73767e06cf75fb8ff86fd3cf77eba8e7614914d0c970fe1d41c216bf7b4b89c1",
-          bytes: 2520237,
+          file: "pycryptodome-4.6.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          url: "https://files.pythonhosted.org/packages/b3/45/3ca27648e8f563a9668406376b5757972ef8cb3b4add51a5f07e54a697cc/pycryptodome-4.6.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          sha256: "b82b105408dc80872fb5dd2003867e2e3e641d5a014bc655ba27d28fc5adef1b",
+          bytes: 3456580,
         }),
     importName: "Crypto",
   },
@@ -239,19 +240,22 @@ const PYPI_WHEELS = [
   },
   {
     name: "pyzmq",
-    version: "27.2.0",
+    // 27.2.0 -> 27.3.0 with basicswap v0.19.4's requirements.txt (2026-12-01);
+    // hashes agreed with PyPI, sha256sum and upstream's requirements.txt. The
+    // manylinux_2_28 wheel still sets this runtime's glibc floor.
+    version: "27.3.0",
     ...(IS_WIN
       ? {
-          file: "pyzmq-27.2.0-cp312-abi3-win_amd64.whl",
-          url: "https://files.pythonhosted.org/packages/02/8b/b83f7780dad22e0878e4c7bd9158ebd24ed12bc3d5e3a471cd0576f77ded/pyzmq-27.2.0-cp312-abi3-win_amd64.whl",
-          sha256: "2c218c6ab8bc447ba62054b581fd30209689d199c6ecb253f79615ca74a38e12",
-          bytes: 628633,
+          file: "pyzmq-27.3.0-cp312-abi3-win_amd64.whl",
+          url: "https://files.pythonhosted.org/packages/fa/6d/23a02024011a494fb52bcfb179f10a3b230cff7b6fe0d5b8a3c775ce3b82/pyzmq-27.3.0-cp312-abi3-win_amd64.whl",
+          sha256: "3ea8e8fa5c097e68fef91d70b150fda96f307758103868018fc4deeb9c214122",
+          bytes: 642389,
         }
       : {
-          file: "pyzmq-27.2.0-cp312-abi3-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
-          url: "https://files.pythonhosted.org/packages/62/2c/d5828306f795e8d34676d266823b74e2101e0ad3760d12083de3e02abbb2/pyzmq-27.2.0-cp312-abi3-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
-          sha256: "dea74fd65f1fc5f7fe167916a473ebe6ed6174e5e5d9de11ea6583661be6cf43",
-          bytes: 872258,
+          file: "pyzmq-27.3.0-cp312-abi3-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+          url: "https://files.pythonhosted.org/packages/2c/62/e4721d8b8b9de685323717489a408521067a786cabc2b73ccd91aa9b9077/pyzmq-27.3.0-cp312-abi3-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+          sha256: "858fe25231e0fd8612da142efde019faa5ef63fa150a821a27870e791b38c798",
+          bytes: 855178,
         }),
     importName: "zmq",
   },
@@ -358,9 +362,18 @@ const LOCAL_WHEELS = [
   },
   {
     name: "basicswap",
-    version: "0.19.1",
-    file: "basicswap-0.19.1-py3-none-any.whl",
-    // Rebuilt 2026-10-29 from a `git archive` of upstream/basicswap @ v0.19.1
+    version: "0.19.4",
+    file: "basicswap-0.19.4-py3-none-any.whl",
+    // Rebuilt 2026-12-01 from a `git archive` of upstream/basicswap @ v0.19.4
+    // with the buildCmd below (sha256sum of the file). Its 393 package files
+    // are byte-identical to the tag's basicswap/, including the EVM contract
+    // data (interface/evm/swap{creator,factory}_{abi.json,bytecode.hex}): the
+    // EVM modules import at engine import time even though Grove enables no
+    // EVM coin. requirements.txt moved pycryptodome and pyzmq with it; no
+    // package was added (web3/eth-account came and went in d2e7a297 ->
+    // b0c31f86; eth-abi/eth-keys/rlp were replaced in-tree, 51717b10).
+    //
+    // Previous entry: rebuilt 2026-10-29 from a `git archive` of upstream/basicswap @ v0.19.1
     // with the buildCmd below (sha256sum of the file; its 365 package files are
     // byte-identical to the tag's basicswap/, and they include upstream's new
     // interface/{btc,ltc}/checkpoints/*.json, which the electrum header chain
@@ -390,8 +403,8 @@ const LOCAL_WHEELS = [
     // basicswap/__init__.py", and a user whose UI keeps telling him to update an
     // already-updated node. The file name is therefore NOT evidence of which
     // source built it -- the sha256 is.
-    sha256: "283a879662f2dbcce00363d7a1632848586a13ebf4c33543bd2bae8e959a76ad",
-    bytes: 5630734,
+    sha256: "514e6056fdca5325d89f55cb9432c76d8669d84192963cf484bfb20b500482c4",
+    bytes: 5743802,
     buildFrom: `upstream/basicswap @ ${PIN_BASICSWAP_TAG} (${PIN_BASICSWAP_COMMIT})`,
     buildBackend: "hatchling",
     buildCmd: "python -m pip wheel . --no-deps -w <wheelhouse>",

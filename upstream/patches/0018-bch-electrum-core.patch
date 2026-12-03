@@ -47,11 +47,13 @@ Rebased 2026-10-06 onto basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36
 
 Rebased 2026-10-29 onto basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385). Upstream added its own cashaddr-aware BCHInterface.getDestForAddress (9eb90fc2, "pay swap destinations as the script their address means"), dispatching P2PKH / P2SH20 / P2SH32 on the address version. This patch's override, which did the same, is removed: kept, it would have silently replaced upstream's (pyflakes: `redefinition of unused 'getDestForAddress'`). The comment in getPrivateKey that referred to it now names upstream's. Other context: upstream's DEFAULT_MAX_ELECTRUM_SERVERS and prepare-module lines. The diff below is regenerated.
 
+Rebased 2026-12-01 onto basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0): context only. Upstream's a61ba294 creates the BCH wallet blank (`createwallet [wallet_name, False, True]`); the electrum early return now precedes that three-argument call. Other hunks moved past upstream's EVM additions in prepare.py. The diff below is regenerated; the change it makes is the same.
+
 diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
-index 04782d2..ce02b5e 100644
+index 5bef12a..0f1dacf 100644
 --- a/basicswap/basicswap.py
 +++ b/basicswap/basicswap.py
-@@ -1398,7 +1398,23 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -1442,7 +1442,23 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
          elif coin == Coins.BCH:
              from .interface.bch.bch import BCHInterface
  
@@ -77,10 +79,10 @@ index 04782d2..ce02b5e 100644
              from .interface.ltc.ltc import LTCInterface, LTCInterfaceMWEB
  
 diff --git a/basicswap/bin/prepare.py b/basicswap/bin/prepare.py
-index 3b7b3cc..1d83b3a 100644
+index eefb744..ef4be27 100644
 --- a/basicswap/bin/prepare.py
 +++ b/basicswap/bin/prepare.py
-@@ -1767,11 +1767,24 @@ def main():
+@@ -1833,6 +1833,10 @@ def main():
          "firo": firo_prepare.getConfigSegment(prepare_ctx),
          "bitcoincash": bch_prepare.getConfigSegment(prepare_ctx),
          "dogecoin": doge_prepare.getConfigSegment(prepare_ctx),
@@ -89,7 +91,9 @@ index 3b7b3cc..1d83b3a 100644
 +        # --nocores` to write a chainclients.zano block.
 +        "zano": zano_prepare.getConfigSegment(prepare_ctx),
      }
- 
+     for c in evm_contract_coins:
+         chainclients[chainparams[c]["name"]] = getEvmConfigSegment(c, chain)
+@@ -1840,6 +1844,15 @@ def main():
      electrum_supported_coins = {
          "bitcoin": "btc",
          "litecoin": "ltc",
@@ -106,7 +110,7 @@ index 3b7b3cc..1d83b3a 100644
  
      for coin_name, coin_prefix in electrum_supported_coins.items():
 diff --git a/basicswap/interface/bch/bch.py b/basicswap/interface/bch/bch.py
-index 076f2cc..8bc1027 100644
+index a0bb573..334791d 100644
 --- a/basicswap/interface/bch/bch.py
 +++ b/basicswap/interface/bch/bch.py
 @@ -5,7 +5,7 @@
@@ -146,7 +150,7 @@ index 076f2cc..8bc1027 100644
  
  class BCHInterface(BTCInterface):
      """
-@@ -86,9 +98,19 @@ class BCHInterface(BTCInterface):
+@@ -90,9 +102,19 @@ class BCHInterface(BTCInterface):
          # BCHN rejects add_inputs; other legs' preselected inputs stay locked.
          return False
  
@@ -169,7 +173,7 @@ index 076f2cc..8bc1027 100644
          return True
  
      def __init__(self, coin_settings, network, swap_client=None, **kwargs):
-@@ -110,6 +132,17 @@ class BCHInterface(BTCInterface):
+@@ -114,6 +136,17 @@ class BCHInterface(BTCInterface):
      def getNewAddress(
          self, use_segwit: bool = False, label: str = "swap_receive"
      ) -> str:
@@ -187,7 +191,7 @@ index 076f2cc..8bc1027 100644
          args = [label]
          return self.rpc_wallet("getnewaddress", args)
  
-@@ -127,6 +160,10 @@ class BCHInterface(BTCInterface):
+@@ -131,6 +164,10 @@ class BCHInterface(BTCInterface):
          return unspent_addr
  
      def createWallet(self, wallet_name: str, password: str = ""):
@@ -195,10 +199,10 @@ index 076f2cc..8bc1027 100644
 +            # PWNDA-PATCH-18: WalletManager owns wallet state; nothing to
 +            # create, mirrors btc.py's electrum branch.
 +            return
-         self.rpc("createwallet", [wallet_name, False])
+         # wallet_name, disable_private_keys, blank
+         self.rpc("createwallet", [wallet_name, False, True])
          if password != "":
-             self.rpc(
-@@ -138,6 +175,10 @@ class BCHInterface(BTCInterface):
+@@ -143,6 +180,10 @@ class BCHInterface(BTCInterface):
              )
  
      def newKeypool(self) -> None:
@@ -209,7 +213,7 @@ index 076f2cc..8bc1027 100644
          self._log.debug("Refreshing keypool.")
  
          # Use up current keypool
-@@ -186,8 +227,42 @@ class BCHInterface(BTCInterface):
+@@ -191,8 +232,42 @@ class BCHInterface(BTCInterface):
          return address
  
      def importWatchOnlyAddress(self, address: str, label: str):
@@ -252,9 +256,9 @@ index 076f2cc..8bc1027 100644
      def createRawFundedTransaction(
          self,
          addr_to: str | bytes,
-@@ -196,6 +271,36 @@ class BCHInterface(BTCInterface):
-         lock_unspents: bool = True,
+@@ -202,6 +277,36 @@ class BCHInterface(BTCInterface):
          feerate: int = None,
+         change_addr: str = None,
      ) -> str:
 +        if self._connection_type == "electrum":
 +            # PWNDA-PATCH-18: electrum-mode twin of the RPC-mode
@@ -289,7 +293,7 @@ index 076f2cc..8bc1027 100644
  
          if isinstance(addr_to, bytes):
              # addr_to is script_pubkey
-@@ -294,6 +399,12 @@ class BCHInterface(BTCInterface):
+@@ -302,6 +407,12 @@ class BCHInterface(BTCInterface):
          return lock_tx_vout, actual_value
  
      def findConfirmedTxnByHash(self, txid_hex: str):
@@ -302,7 +306,7 @@ index 076f2cc..8bc1027 100644
          # Only works for wallet txns
          try:
              rv = self.rpc_wallet("gettransaction", [txid_hex])
-@@ -317,6 +428,13 @@ class BCHInterface(BTCInterface):
+@@ -325,6 +436,13 @@ class BCHInterface(BTCInterface):
          vout: int = -1,
          return_invalid_txids: bool = False,
      ) -> dict | None:
@@ -316,7 +320,7 @@ index 076f2cc..8bc1027 100644
          # Currently, for BCH, importing the watchonly address only works if rescanblockchain is run on every iteration
          if txid is None:
              self._log.debug("TODO: getLockTxHeight")
-@@ -492,6 +610,67 @@ class BCHInterface(BTCInterface):
+@@ -500,6 +618,67 @@ class BCHInterface(BTCInterface):
              ]
          )
  
@@ -384,7 +388,7 @@ index 076f2cc..8bc1027 100644
      def createSCLockTx(
          self, value: int, script: bytearray, vkbv: bytes = None
      ) -> bytes:
-@@ -741,6 +920,169 @@ class BCHInterface(BTCInterface):
+@@ -749,6 +928,169 @@ class BCHInterface(BTCInterface):
      def setTxSignature(self, tx_bytes: bytes, stack) -> bytes:
          return tx_bytes
  
@@ -554,7 +558,7 @@ index 076f2cc..8bc1027 100644
      def extractScriptLockScriptValuesFromScriptSig(self, script_bytes):
          signature, nb = decodePushData(script_bytes, 0)
          if nb == len(script_bytes):
-@@ -1217,6 +1559,19 @@ class BCHInterface(BTCInterface):
+@@ -1235,6 +1577,19 @@ class BCHInterface(BTCInterface):
          return spend_tx.vin[0].nSequence == 0 and signature is not None
  
      def isTxExistsError(self, err_str: str) -> bool:
@@ -575,7 +579,7 @@ index 076f2cc..8bc1027 100644
  
      def lockNonSegwitPrevouts(self) -> None:
 diff --git a/basicswap/interface/electrumx.py b/basicswap/interface/electrumx.py
-index cd8e7eb..4988f07 100644
+index 7bffb8b..19635d4 100644
 --- a/basicswap/interface/electrumx.py
 +++ b/basicswap/interface/electrumx.py
 @@ -143,11 +143,50 @@ DEFAULT_ELECTRUM_SERVERS = {

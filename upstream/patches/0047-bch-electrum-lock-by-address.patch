@@ -1,0 +1,130 @@
+Grove PATCH-47: BCH light mode finds a swap's lock tx by its address (Fault C)
+
+Written 2026-12-02. Fault C was found by the BCH electrum regtest matrix
+during the v0.19.1 bump (2026-11-30) and left open through v0.19.4: every
+BCH light-mode swap stalled with the follower at state 28,
+XMR_SWAP_MSG_SCRIPT_LOCK_SPEND_TX, and the leader's lock confirmed on chain.
+
+ROOT CAUSE
+
+A BCH lock tx has no segwit, so its txid changes when the leader signs it.
+The follower holds the PRE-signing txid. In RPC mode upstream copes in two
+steps: the follower's lock txid is left unset and the lock is found by
+block-scanning for its script (watch_blocks_for_scripts), and then
+basicswap.py adopts whatever txid getLockTxHeight reports under "txid"
+("BCH: If we find that txid was changed ... update it"), rewriting the
+refund and spend txs and re-watching the swap.
+
+PATCH-18 returns False from watch_blocks_for_scripts in electrum mode (a
+light wallet has no blocks to scan) and sends getLockTxHeight to btc.py's
+_getLockTxHeightElectrum. Asked about a txid the server has never seen,
+that does not return None: it returns {"depth": 0, "height": 0}. The
+follower read the stale txid as "in the mempool" and waited for it for
+ever. Nothing errors; the swap only stops.
+
+THE FIX
+
+BCHInterface.getLockTxHeight's electrum branch first looks the lock up by
+its ADDRESS (_pwndaFindLockTxidElectrum): an unspent output of exactly the
+bid amount at the lock address, then, for a lock already spent, the address
+history, reading each tx's paying output. The lock address is the P2SH of a
+script built from both parties' keys, so a payment of the bid amount to it
+can only be this swap's lock; any other amount is ignored. When found, the
+real txid is passed to _getLockTxHeightElectrum and also returned under
+"txid", which hands it to the engine's own BCH path above. No engine code
+changes: the electrum branch now reports what the RPC branch already did.
+
+Why not re-enable the block scan in electrum mode: a light wallet would
+have to fetch every block. Why not have btc.py's helper search by address
+for every coin: only BCH changes its lock txid on signing, and segwit
+coins' txids are stable, so a lookup by amount there would only add a way
+to be wrong.
+
+Verification: scripts/swap/verify-bch-electrum.py Section 10, against a
+stub electrum backend that knows the signed lock and has never heard of the
+pre-signing txid. Without this patch the stale txid answers
+{'depth': 0, 'height': 0} and five checks fail; with it the real txid,
+depth, index and value come back, a wrong-amount payment is not adopted,
+and the engine's "txid" consumer is still present. Live: the BCH electrum
+regtest matrix (scripts/swap/tests/bch_electrum_matrix.py).
+
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0), after PATCH-46.
+Marker: PWNDA-PATCH-47
+---
+---
+diff --git a/basicswap/interface/bch/bch.py b/basicswap/interface/bch/bch.py
+index 862829d..57ae301 100644
+--- a/basicswap/interface/bch/bch.py
++++ b/basicswap/interface/bch/bch.py
+@@ -513,6 +513,36 @@ class BCHInterface(BTCInterface):
+             return {"txid": txid_hex, "amount": 0, "height": block_height}
+         return None
+ 
++    def _pwndaFindLockTxidElectrum(
++        self, dest_address: str, bid_amount: int
++    ) -> bytes | None:
++        """PWNDA-PATCH-47: the txid of the tx paying exactly `bid_amount` to the
++        swap lock address, or None. Unspent outputs first (the normal case: the
++        lock is confirmed or in the mempool), then the address history (the lock
++        was already spent, e.g. found late after a restart). The lock address is
++        the P2SH of a script built from both parties' keys, so a payment of the
++        bid amount to it can only be this swap's lock. Read-only."""
++        backend = self.getBackend()
++        if not backend:
++            return None
++        try:
++            for utxo in backend.getUnspentOutputs([dest_address]):
++                if utxo.get("value") == bid_amount and utxo.get("txid"):
++                    return bytes.fromhex(utxo["txid"])
++            for entry in backend.getAddressHistory(dest_address):
++                txid_hex = entry.get("txid")
++                if not txid_hex:
++                    continue
++                probe: dict = {}
++                self._setLockVoutElectrum(
++                    backend, bytes.fromhex(txid_hex), dest_address, bid_amount, probe
++                )
++                if probe.get("value") == bid_amount:
++                    return bytes.fromhex(txid_hex)
++        except Exception as e:
++            self._log.debug(f"PWNDA-PATCH-47: lock lookup by address failed: {e}")
++        return None
++
+     def getLockTxHeight(
+         self,
+         txid: bytes,
+@@ -527,9 +557,32 @@ class BCHInterface(BTCInterface):
+             # PWNDA-PATCH-18: delegate to btc.py's electrum-mode lookup
+             # (scripthash-subscription based) -- the RPC path below is a
+             # gettxout poll that assumes a full node.
+-            return self._getLockTxHeightElectrum(
+-                txid, dest_address, bid_amount, rescan_from, find_index, vout
++            #
++            # PWNDA-PATCH-47: find the lock by its ADDRESS first. A BCH lock's
++            # txid changes when it is signed (no segwit), so the follower holds
++            # the pre-signing txid. In RPC mode upstream copes by leaving that
++            # txid unset and block-scanning for the lock script
++            # (watch_blocks_for_scripts), which PATCH-18 turns off in electrum
++            # mode. Asked about a txid the server does not know,
++            # _getLockTxHeightElectrum does not return None: it returns
++            # {"depth": 0, "height": 0}, so the follower marked the wrong lock
++            # "in mempool" and waited for it for ever (Fault C, every BCH
++            # light-mode swap stalled at XMR_SWAP_MSG_SCRIPT_LOCK_SPEND_TX).
++            # Returning the real txid under "txid" hands it to the engine's own
++            # BCH path ("If we find that txid was changed ... update it"),
++            # which rewrites the refund/spend txs and re-watches the swap.
++            found = self._pwndaFindLockTxidElectrum(dest_address, bid_amount)
++            rv = self._getLockTxHeightElectrum(
++                found if found is not None else txid,
++                dest_address,
++                bid_amount,
++                rescan_from,
++                find_index,
++                vout,
+             )
++            if rv is not None and found is not None:
++                rv["txid"] = found.hex()
++            return rv
+         # Currently, for BCH, importing the watchonly address only works if rescanblockchain is run on every iteration
+         if txid is None:
+             self._log.debug("TODO: getLockTxHeight")

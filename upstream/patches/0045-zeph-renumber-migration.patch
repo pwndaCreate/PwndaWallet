@@ -1,0 +1,248 @@
+Grove PATCH-45: ZEPH moves from coin id 19 to 901, key-neutrally, with a one-shot datadir rewrite
+
+Written 2026-12-01 for the v0.19.4 bump ([[grove-v0.19.4-upgrade-plan]], D1).
+
+WHY ZEPH HAD TO MOVE
+
+Upstream v0.19.2 (d2e7a297, 2026-11-19) assigned Coins.ETH = 19, STABLE = 20
+and ARC = 21. Coins is a plain IntEnum with no @unique, so PATCH-14's
+`ZEPH = 19` would have made ZEPH an ALIAS of ETH: the chainparams entries
+overwrite each other, ETH lands in scriptless_coins / xmr_based_coins, and
+validateSwapType demands the EVM swap type for every ZEPH offer. PATCH-14 now
+says `ZEPH = 901`, opening a Grove band at 900-999 that upstream has never
+come near (its highest id is 21).
+
+WHY THE RENUMBER NEEDS THIS PATCH
+
+1. Keys. Swap and wallet keys are derived from paths that embed the coin id:
+   getPathKey builds 44445555h/999999/<coin_from>/<coin_to>/..., getWalletKey
+   builds 44445555h/1h/<coin>/.... Both are re-derived from the stored offer
+   at redeem, refund, swipe and recovery time. Those are the only two such
+   paths (getContractPrivkey/Secret are date-based; the EVM keys use hardened
+   paths, interface/evm/base.py). So `pwnda_derivation_id` maps 901 -> 19 in
+   both, forever. Every ZEPH key, before and after the renumber, is the same
+   key. It cannot collide with ETH, whose keys never use these paths, and
+   contract_count is a per-node counter, so a .../19/... path stays unique
+   per swap.
+
+2. Rows. A datadir Grove wrote before this engine stores ZEPH as 19, which
+   this engine reads as ETH: Coins(19) is ETH, ci(ETH) raises InactiveCoin,
+   /json/bids has no per-row guard and errors on the first such row, and an
+   in-flight ZEPH swap would stall until its timelocks ran out.
+   pwndaMigrateZephId rewrites them, in start(), right after upstream's
+   upgradeDatabaseData and before loadFromDB reads a single row:
+     offers.coin_from/coin_to, wallets.coin_id,
+     coinrates.currency_from/currency_to, coinvolume.coin_id,
+     coinhistory.coin_id, checkedblocks.coin_type, addresspool.coin_type,
+     and the coin_from/coin_to/coin_type ints inside notifications.event_data.
+   KV keys and basicswap.json chainclients are keyed by NAME
+   (main_wallet_addr_zephyr, last_height_checked_zephyr, ...) and need
+   nothing. The EVM tables are deliberately not rewritten.
+
+   One transaction, guarded by the Grove-owned KV flag pwnda_zeph_id_migrated,
+   never db_data_version, which upstream owns. Second and later starts are a
+   no-op, so a coin-19 row created after the migration (only possible if ETH
+   were ever enabled) is never touched.
+
+   It refuses -- raises, starts nothing, changes nothing -- if any coin-19
+   offer has swap_type EVM_XMR_SWAP or any EVM table holds a coin-19 row. A
+   coin-19 row in a Grove datadir is ZEPH only because Grove never enables
+   ETH; the refusal is what makes that assumption checked instead of assumed.
+
+WHY IT MUST BE SAFE MID-SWAP
+
+A shipped build installs its bundled engine at the next start with no
+in-flight gate (reconcile_engine_at, src-tauri/src/swap_sidecar.rs). The dev
+deploy is gated; users are not. Because the derivation shim makes the rewrite
+key-neutral, a ZEPH swap that straddles the upgrade keeps signing with the
+keys it started with.
+
+ROLLBACK
+
+An older engine opens the rewritten datadir but reads offer coin 901 as
+unknown. Rolling back is the runtime AND the datadir backup together, as for
+every bump since v0.19.0.
+
+Verification: scripts/swap/verify-zeph-renumber.py -- (a) getPathKey and
+getWalletKey build byte-identical paths for ZEPH and for its old id 19, with
+a stubbed extkey RPC; (b) a seed DB holding coin-19 ZEPH rows migrates to 901,
+leaves BTC/LTC/XMR rows alone, and a second start is a no-op; (c) a seeded
+coin-19 EVM_XMR_SWAP offer makes the migration refuse with nothing changed.
+Each case was first run against the tree without this patch and went red.
+
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0), after PATCH-44.
+Marker: PWNDA-PATCH-45
+---
+---
+diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
+index e730b19..37aae96 100644
+--- a/basicswap/basicswap.py
++++ b/basicswap/basicswap.py
+@@ -240,6 +240,24 @@ MAXPROTO_VERSION = 10
+ MSG_TIME_LEEWAY = 2 * 60
+ 
+ 
++# PWNDA-PATCH-45: the coin id each Grove coin derives its keys with.
++#
++# Swap and wallet keys are derived from paths that embed the coin id
++# (getPathKey: 44445555h/999999/<coin_from>/<coin_to>/..., getWalletKey:
++# 44445555h/1h/<coin>/...), and they are re-derived from the stored offer at
++# redeem, refund, swipe and recovery time. ZEPH was 19 until upstream gave 19
++# to ETH in v0.19.2, and is 901 since PATCH-14's renumber. Deriving with 19
++# keeps every ZEPH key exactly what it was, so a bid made before the renumber
++# can still sign. It cannot collide with ETH: ETH's keys use hardened paths
++# (interface/evm/base.py), never these two. Keep this mapping forever.
++PWNDA_DERIVATION_IDS = {901: 19}
++
++
++def pwnda_derivation_id(coin) -> int:
++    """PWNDA-PATCH-45: the integer a coin's key paths are built with."""
++    return PWNDA_DERIVATION_IDS.get(int(coin), int(coin))
++
++
+ def validOfferStateToReceiveBid(offer_state):
+     if offer_state == OfferStates.OFFER_RECEIVED:
+         return True
+@@ -1663,6 +1681,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
+ 
+         upgradeDatabase(self, self.db_version)
+         upgradeDatabaseData(self, self.db_data_version)
++        self.pwndaMigrateZephId()  # PWNDA-PATCH-45
+ 
+         for c in Coins:
+             if c not in chainparams:
+@@ -4392,6 +4411,106 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
+             except Exception as ex2:
+                 self.log.error(f"Notification fallback also failed: {ex2}")
+ 
++    # PWNDA-PATCH-45: stored coin ids that become 901. The EVM tables are
++    # left out on purpose: a coin-19 row there is ETH, and refuses below.
++    PWNDA_ZEPH_ID_COLUMNS = (
++        ("offers", "coin_from"),
++        ("offers", "coin_to"),
++        ("wallets", "coin_id"),
++        ("coinrates", "currency_from"),
++        ("coinrates", "currency_to"),
++        ("coinvolume", "coin_id"),
++        ("coinhistory", "coin_id"),
++        ("checkedblocks", "coin_type"),
++        ("addresspool", "coin_type"),
++    )
++
++    def pwndaMigrateZephId(self) -> None:
++        """PWNDA-PATCH-45: rewrite ZEPH's stored coin id, 19 -> 901, once.
++
++        A datadir written by Grove before this engine stores ZEPH as 19, which
++        this engine reads as ETH: Coins(19) is ETH, ci(ETH) raises InactiveCoin,
++        /json/bids errors on the first such row, and an in-flight ZEPH swap
++        would stall until its timelocks expired. So the rewrite ships in the
++        same engine as the renumber, and runs before loadFromDB reads a row.
++
++        It is key-neutral (pwnda_derivation_id keeps ZEPH deriving with 19),
++        which matters because a shipped build installs its bundled engine at
++        the next start with no in-flight gate: this must be safe mid-swap.
++
++        One transaction, guarded by a Grove-owned KV flag, never by
++        db_data_version, which upstream owns. A coin-19 row in a Grove datadir
++        is ZEPH only because Grove never enables ETH, so that assumption is
++        checked, not assumed: any EVM evidence for coin 19 refuses the start.
++        """
++        flag = "pwnda_zeph_id_migrated"
++        old_id, new_id = 19, int(Coins.ZEPH)
++        cursor = self.openDB()
++        try:
++            if self.getIntKV(flag, cursor, 0, update_if_default=False) == 1:
++                return
++            evm_rows = cursor.execute(
++                "SELECT COUNT(*) FROM offers WHERE (coin_from = :old OR coin_to = :old)"
++                " AND swap_type = :evm",
++                {"old": old_id, "evm": int(SwapTypes.EVM_XMR_SWAP)},
++            ).fetchone()[0]
++            for table, column in (
++                ("evm_xmr_swaps", "evm_coin"),
++                ("evm_signed_txs", "coin_type"),
++                ("evm_wallet_txs", "coin_type"),
++            ):
++                evm_rows += cursor.execute(
++                    f"SELECT COUNT(*) FROM {table} WHERE {column} = :old",
++                    {"old": old_id},
++                ).fetchone()[0]
++            if evm_rows > 0:
++                raise RuntimeError(
++                    f"PWNDA-PATCH-45: refusing to renumber ZEPH {old_id} -> {new_id}: "
++                    f"{evm_rows} row(s) use coin {old_id} as ETH (an EVM swap), so "
++                    f"coin-{old_id} rows in this datadir cannot all be Zephyr. "
++                    "Nothing was changed. Resolve by hand before starting."
++                )
++            moved = {}
++            for table, column in self.PWNDA_ZEPH_ID_COLUMNS:
++                n = cursor.execute(
++                    f"UPDATE {table} SET {column} = :new WHERE {column} = :old",
++                    {"new": new_id, "old": old_id},
++                ).rowcount
++                if n:
++                    moved[f"{table}.{column}"] = n
++            # Notifications carry the ids inside a JSON payload, display only.
++            n_notes = 0
++            for record_id, data in cursor.execute(
++                "SELECT record_id, event_data FROM notifications"
++            ).fetchall():
++                try:
++                    event = json.loads(bytes(data).decode("UTF-8"))
++                except Exception:
++                    continue
++                if not isinstance(event, dict):
++                    continue
++                changed = False
++                for key in ("coin_from", "coin_to", "coin_type"):
++                    if event.get(key) == old_id:
++                        event[key] = new_id
++                        changed = True
++                if changed:
++                    cursor.execute(
++                        "UPDATE notifications SET event_data = :data WHERE record_id = :id",
++                        {"data": json.dumps(event).encode("UTF-8"), "id": record_id},
++                    )
++                    n_notes += 1
++            if n_notes:
++                moved["notifications.event_data"] = n_notes
++            self.setIntKV(flag, 1, cursor)
++            self.commitDB()
++            self.log.info(
++                f"PWNDA-PATCH-45: ZEPH coin id {old_id} -> {new_id}: "
++                + (", ".join(f"{k} {v}" for k, v in moved.items()) or "no rows")
++            )
++        finally:
++            self.closeDB(cursor, commit=False)
++
+     def buildNotificationsCache(self, cursor):
+         self._notifications_cache.clear()
+         q = cursor.execute(
+@@ -5387,7 +5506,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
+                 raise ValueError("grindForEd25519Key failed")
+ 
+     def getWalletKey(self, coin_type, key_num, for_ed25519=False) -> bytes:
+-        key_path_base = "44445555h/1h/{}/{}".format(int(coin_type), key_num)
++        # PWNDA-PATCH-45: ZEPH derives with 19, its id before the renumber.
++        key_path_base = "44445555h/1h/{}/{}".format(
++            pwnda_derivation_id(coin_type), key_num
++        )
+ 
+         if not for_ed25519:
+             return self.getWalletKeyAtPath(key_path_base)
+@@ -5425,8 +5547,14 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
+ 
+         days = bid_created_at // 86400
+         secs = bid_created_at - days * 86400
++        # PWNDA-PATCH-45: ZEPH derives with 19, its id before the renumber.
+         key_path_base = "44445555h/999999/{}/{}/{}/{}/{}/{}".format(
+-            int(coin_from), int(coin_to), days, secs, contract_count, key_no
++            pwnda_derivation_id(coin_from),
++            pwnda_derivation_id(coin_to),
++            days,
++            secs,
++            contract_count,
++            key_no,
+         )
+ 
+         if not for_ed25519:

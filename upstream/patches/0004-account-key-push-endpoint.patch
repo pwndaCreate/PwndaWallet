@@ -28,18 +28,20 @@ and the supervisor denies this path to the embedded console's proxy.
 
 Not an upstream-PR candidate: it exists to serve an embedding host.
 
-Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385)
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0)
 Marker in patched source: PWNDA-PATCH-4
 ---
  basicswap/js_server.py |  72 ++++++++++
  1 files changed, 72 insertions(+), 0 deletions(-)
 
+Rebased 2026-12-01 onto basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0): context only. Upstream added js_logging (a `logging` endpoint) exactly where js_pwnda_setaccountkey sits, and its entry beside this patch's in the endpoint dict. Both are kept. The diff below is regenerated; the change it makes is the same.
+
 diff --git a/basicswap/js_server.py b/basicswap/js_server.py
-index ea7adb4..7c99c84 100644
+index 7d334ed..5b94057 100644
 --- a/basicswap/js_server.py
 +++ b/basicswap/js_server.py
-@@ -1512,6 +1512,76 @@ def js_lock(self, url_split, post_string, is_json) -> bytes:
-     return bytes(json.dumps({"success": True}), "UTF-8")
+@@ -1762,6 +1762,76 @@ def js_logging(self, url_split, post_string, is_json) -> bytes:
+     return bytes(json.dumps(swap_client.logCategories()), "UTF-8")
  
  
 +def js_pwnda_setaccountkey(self, url_split, post_string, is_json) -> bytes:
@@ -115,7 +117,7 @@ index ea7adb4..7c99c84 100644
  def js_404(self, url_split, post_string, is_json) -> bytes:
      return bytes(json.dumps({"Error": "path unknown"}), "UTF-8")
  
-@@ -2187,6 +2257,8 @@ endpoints = {
+@@ -2497,6 +2567,8 @@ endpoints = {
      "electrumdiscover": js_electrum_discover,
      "modeswitchinfo": js_modeswitchinfo,
      "getsubfeebidtx": js_getsubfeebidtx,

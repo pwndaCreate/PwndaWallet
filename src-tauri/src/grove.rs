@@ -58,7 +58,7 @@ pub const DISTRO_SLUG: &str = "pwnda-grove";
 /// `PIN_BASICSWAP_TAG`. Kept honest by [`tests::expected_version_matches_the_pin`]
 /// — the constant cannot drift from the pin without a test going red, which is the
 /// whole point: a *restated* version in a comment is what went stale before.
-pub const EXPECTED_UPSTREAM_VERSION: &str = "0.19.1";
+pub const EXPECTED_UPSTREAM_VERSION: &str = "0.19.4";
 
 /// How many patches the series carries. Kept honest by
 /// [`tests::expected_patch_level_matches_the_series`], which counts
@@ -149,7 +149,20 @@ pub const EXPECTED_UPSTREAM_VERSION: &str = "0.19.1";
 /// a retirement lowers it; the upstream version in the id is what moved.
 /// 39 -> 40 on 2026-11-02: 0044 (ZEPH and ZANO declare `blocks_target`, which
 /// v0.19.1 reads for every coin B; found by the regtest matrices).
-pub const EXPECTED_PATCH_LEVEL: u32 = 40;
+/// 40 -> 41 on 2026-12-01, with the rebase onto v0.19.4: upstream fixed
+/// 0010's remaining half (`eee69c9c`), so it was retired (-1), and 0045 (ZEPH
+/// moves 19 -> 901 with a key-derivation shim and a datadir rewrite) and 0046
+/// (ZANO's `ensureWalletSynced` and `publishBLockTx` 2-tuple) were added (+2).
+/// 41 -> 43 on 2026-12-02: 0047 (BCH light mode finds a swap's lock tx by its
+/// address; Fault C, every BCH electrum swap stalled at state 28) and 0048
+/// (a bid-flow message for a parked ZEPH/ZANO is kept and replayed; v0.19.4
+/// marks smsg messages read, so the drop had become permanent).
+/// 43 -> 44 the same day: 0049 (BCH light mode signs a coin B lock spend
+/// with the FORKID sighash in its scriptSig; btc.py's local signer wrote a
+/// segwit witness, so every light-mode BCH coin B redeem and recovery was
+/// refused "TX decode failed"; found by the first BCH electrum regtest run
+/// to get past Fault C).
+pub const EXPECTED_PATCH_LEVEL: u32 = 44;
 
 /// The identifier this build expects a correctly-patched runtime to carry,
 /// e.g. `pwnda-grove 0.18.5+p26`.

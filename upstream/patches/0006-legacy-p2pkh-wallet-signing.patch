@@ -26,7 +26,7 @@ transaction. On Litecoin, where this path is used, absolute fees are far
 below relay-fee floors either way; a Bitcoin legacy wallet would want the
 estimator revisited before heavy use. Recorded rather than hidden.
 
-Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385)
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0)
 Marker in patched source: PWNDA-PATCH-6
 ---
  basicswap/interface/btc/btc.py |  52 ++++++++++----

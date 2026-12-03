@@ -51,11 +51,13 @@ Applies on top of PATCH-20.
 
 Rebased 2026-10-06 onto basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38): context only. In page_settings.py the lines above the POST-side tuple are now upstream's network settings handling instead of the Tor TODO message. The diff below is regenerated; the change it makes is the same.
 
+Rebased 2026-12-01 onto basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0): context only. Upstream's prepare.py around `display_names` moved. The diff below is regenerated; the change it makes is the same.
+
 diff --git a/basicswap/js_server.py b/basicswap/js_server.py
-index fe86aa9..687a88a 100644
+index be04cd1..75426ee 100644
 --- a/basicswap/js_server.py
 +++ b/basicswap/js_server.py
-@@ -2365,7 +2365,10 @@ def js_electrum_discover(self, url_split, post_string, is_json) -> bytes:
+@@ -2460,7 +2460,10 @@ def js_electrum_discover(self, url_split, post_string, is_json) -> bytes:
          except ValueError:
              coin_type = getCoinType(coin_str)
  
@@ -68,10 +70,10 @@ index fe86aa9..687a88a 100644
      if coin_name not in electrum_supported:
          return bytes(
 diff --git a/basicswap/ui/page_settings.py b/basicswap/ui/page_settings.py
-index c3c8339..07bd2f0 100644
+index 98f0a0e..fe7c278 100644
 --- a/basicswap/ui/page_settings.py
 +++ b/basicswap/ui/page_settings.py
-@@ -268,9 +268,15 @@ def page_settings(self, url_split, post_string):
+@@ -320,9 +320,15 @@ def page_settings(self, url_split, post_string):
                              f"Network {network_type} disabled, please restart BasicSwap."
                          )
  
@@ -87,7 +89,7 @@ index c3c8339..07bd2f0 100644
              )
              for name, c in swap_client.settings["chainclients"].items():
                  if have_data_entry(form_data, "apply_" + name):
-@@ -418,9 +424,13 @@ def page_settings(self, url_split, post_string):
+@@ -506,9 +512,13 @@ def page_settings(self, url_split, post_string):
          except Exception as e:
              err_messages.append(str(e))
      chains_formatted = []
@@ -100,12 +102,12 @@ index c3c8339..07bd2f0 100644
 +        "bitcoincash",
      )
  
-     sorted_names = sorted(swap_client.settings["chainclients"].keys())
+     display_names = {}
 diff --git a/basicswap/wallet_backend.py b/basicswap/wallet_backend.py
-index 0494c6e..1927995 100644
+index e0dfd00..799f6aa 100644
 --- a/basicswap/wallet_backend.py
 +++ b/basicswap/wallet_backend.py
-@@ -173,11 +173,31 @@ class ElectrumBackend(WalletBackend):
+@@ -171,11 +171,31 @@ class ElectrumBackend(WalletBackend):
          coin_params = chainparams.get(coin_type, chainparams.get(Coins.BTC))
          self._network_params = coin_params.get(chain, coin_params.get("mainnet", {}))
  

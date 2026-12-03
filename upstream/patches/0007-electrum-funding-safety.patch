@@ -94,7 +94,7 @@ eleven hunks (segwit-only lock funding, per-input vsize pricing, electrumx)
 carried over unchanged.
 
 
-Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385)
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0)
 
 REBASE 2026-09-12, v0.18.6 -> v0.18.7. Three of this patch's ten btc.py hunks
 stopped applying, all three for the same reason: upstream's "refactor: thread db
@@ -113,12 +113,14 @@ _fundTxElectrum still selects from every signable address without regard to
 address type. The premise holds, so this is a rebase and not a deletion.
 
 Rebased 2026-10-06 onto basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38): upstream's Smart Buy (f580f33b, "handle leader UTXO management") added a `prevouts` parameter -- preselected inputs -- to fundSCLockTx, fundTx and _fundTxElectrum. All three now take both `prevouts` and `require_segwit_inputs`, and fundSCLockTx passes both. In _fundTxElectrum the segwit filter runs after upstream's prevouts selection, so preselected inputs are held to the same rule as any other UTXO. Checked first, because "stopped applying" and "stopped being necessary" look the same: v0.19.0 still does not filter which UTXOs may fund a chain-A lock (`# TODO: Manually select only segwit prevouts` is still in fundTx), so the premise holds. The diff below is regenerated.
+
+Rebased 2026-12-01 onto basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0). Upstream's eaefa884 ("round every fee computed from a rate up") replaced the fee_per_vbyte arithmetic this patch sat in with `max(est_vsize, self.feeForVSize(feerate_satkb, est_vsize))`, and moved `feerate_satkb` up to the first estimate. This patch's own lines are unchanged (cmp_bodies.py: 149 vs 149, identical): the per-UTXO `_input_vsize` sizing stays, and every fee it feeds -- the first estimate, the selection loop and the rough change estimate -- now goes through upstream's feeForVSize with upstream's floor. Upstream still prices every input at a flat 68 vB, so the premise holds. The diff below is regenerated.
 ---
 diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
-index c20fce9..14465db 100644
+index 9578b7f..bce7f4a 100644
 --- a/basicswap/basicswap.py
 +++ b/basicswap/basicswap.py
-@@ -3262,6 +3262,23 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -3391,6 +3391,23 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
              ci = self.ci(coin_type)
              hrp = ci.chainparams_network().get("hrp", "bc")
  
@@ -143,10 +145,10 @@ index c20fce9..14465db 100644
              # migration.  Filter before querying, a wallet with none needs no
              # electrum traffic at all.
 diff --git a/basicswap/interface/btc/btc.py b/basicswap/interface/btc/btc.py
-index 5f4b2b2..dd08437 100644
+index 714e3b0..0c1004f 100644
 --- a/basicswap/interface/btc/btc.py
 +++ b/basicswap/interface/btc/btc.py
-@@ -1449,8 +1449,22 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
+@@ -1650,8 +1650,22 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
          cursor=None,
          prevouts=None,
      ) -> bytes:
@@ -170,7 +172,7 @@ index 5f4b2b2..dd08437 100644
          )
  
          if self._disable_lock_tx_rbf:
-@@ -2213,6 +2227,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
+@@ -2434,6 +2448,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
          bid_id: bytes = None,
          cursor=None,
          prevouts=None,
@@ -178,7 +180,7 @@ index 5f4b2b2..dd08437 100644
      ) -> bytes:
          if self.useBackend():
              return self._fundTxElectrum(
-@@ -2223,6 +2238,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
+@@ -2444,6 +2459,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
                  bid_id=bid_id,
                  cursor=cursor,
                  prevouts=prevouts,
@@ -186,7 +188,7 @@ index 5f4b2b2..dd08437 100644
              )
  
          feerate_str = self.format_amount(feerate)
-@@ -2261,6 +2277,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
+@@ -2482,6 +2498,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
          bid_id: bytes = None,
          cursor=None,
          prevouts=None,
@@ -194,7 +196,7 @@ index 5f4b2b2..dd08437 100644
      ) -> bytes:
          wm = self.getWalletManager()
          backend = self.getBackend()
-@@ -2331,10 +2348,58 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
+@@ -2552,10 +2569,58 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
                  )
              raise ValueError("No UTXOs available")
  
@@ -252,10 +254,10 @@ index 5f4b2b2..dd08437 100644
 +            return 68 if addr.startswith(bech32_prefix_est + "1") else 148
 +
 +        est_vsize = 10 + len(parsed_tx.vout) * 34 + _input_vsize(utxos[0])
-         if isinstance(feerate, int):
-             fee_per_vbyte = max(1, feerate // 1000)
-         else:
-@@ -2343,14 +2408,14 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
+         feerate_satkb = (
+             feerate if isinstance(feerate, int) else int(feerate * 100000000)
+         )
+@@ -2563,14 +2628,14 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
  
          selected_utxos = []
          total_input = 0
@@ -270,10 +272,10 @@ index 5f4b2b2..dd08437 100644
 -            )
 +            selected_vsize_sum += _input_vsize(utxo)
 +            est_vsize = 10 + len(parsed_tx.vout) * 34 + selected_vsize_sum + 34
-             est_fee = est_vsize * fee_per_vbyte
+             est_fee = max(est_vsize, self.feeForVSize(feerate_satkb, est_vsize))
              target = total_output if subfee else total_output + est_fee
              if total_input >= target:
-@@ -2365,13 +2430,24 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
+@@ -2585,13 +2650,24 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
          funded_tx.nVersion = self.txVersion()
  
          dummy_witness_stack = []
@@ -299,7 +301,7 @@ index 5f4b2b2..dd08437 100644
  
          for out in parsed_tx.vout:
              funded_tx.vout.append(out)
-@@ -2379,13 +2455,21 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
+@@ -2599,10 +2675,18 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
          witness_bytes_len_est = self.getWitnessStackSerialisedLength(
              dummy_witness_stack
          )
@@ -308,9 +310,6 @@ index 5f4b2b2..dd08437 100644
 +        # stack -- getTxVSize()'s add_bytes parameter is exactly the "add to
 +        # both" channel, so route it there instead of add_witness_bytes.
  
-         feerate_satkb = (
-             feerate if isinstance(feerate, int) else int(feerate * 100000000)
-         )
          min_relay_fee = 250
  
 -        rough_vsize = 10 + (len(funded_tx.vout) + 1) * 34 + len(selected_utxos) * 68
@@ -319,10 +318,10 @@ index 5f4b2b2..dd08437 100644
 +            + (len(funded_tx.vout) + 1) * 34
 +            + selected_vsize_sum
 +        )
-         rough_fee = max(round(feerate_satkb * rough_vsize / 1000), min_relay_fee)
+         rough_fee = max(self.feeForVSize(feerate_satkb, rough_vsize), min_relay_fee)
          rough_change = (
              (total_input - total_output)
-@@ -2400,12 +2484,19 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
+@@ -2621,12 +2705,19 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
                  change_addr = wm.getExistingInternalAddress(self.coin_type())
              if not change_addr:
                  change_addr = selected_utxos[0].get("address")
@@ -343,9 +342,9 @@ index 5f4b2b2..dd08437 100644
 +                add_bytes=legacy_scriptsig_bytes,
 +                add_witness_bytes=witness_bytes_len_est,
              )
-             final_fee = max(round(feerate_satkb * final_vsize / 1000), min_relay_fee)
+             final_fee = max(self.feeForVSize(feerate_satkb, final_vsize), min_relay_fee)
              change = (
-@@ -2419,7 +2510,9 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
+@@ -2640,7 +2731,9 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
              else:
                  funded_tx.vout.pop()
                  final_vsize = self.getTxVSize(
@@ -355,8 +354,8 @@ index 5f4b2b2..dd08437 100644
 +                    add_witness_bytes=witness_bytes_len_est,
                  )
                  final_fee = max(
-                     round(feerate_satkb * final_vsize / 1000), min_relay_fee
-@@ -2427,7 +2520,9 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
+                     self.feeForVSize(feerate_satkb, final_vsize), min_relay_fee
+@@ -2648,7 +2741,9 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
                  change = 0
          else:
              final_vsize = self.getTxVSize(
@@ -365,13 +364,13 @@ index 5f4b2b2..dd08437 100644
 +                add_bytes=legacy_scriptsig_bytes,
 +                add_witness_bytes=witness_bytes_len_est,
              )
-             final_fee = max(round(feerate_satkb * final_vsize / 1000), min_relay_fee)
+             final_fee = max(self.feeForVSize(feerate_satkb, final_vsize), min_relay_fee)
              change = 0
 diff --git a/basicswap/interface/electrumx.py b/basicswap/interface/electrumx.py
-index 3e89c88..a2dd0ce 100644
+index 8b0b440..7bffb8b 100644
 --- a/basicswap/interface/electrumx.py
 +++ b/basicswap/interface/electrumx.py
-@@ -593,7 +593,16 @@ def scripthash_from_address(address, network_params):
+@@ -688,7 +688,16 @@ def scripthash_from_address(address, network_params):
              script = CScript(
                  [OP_DUP, OP_HASH160, addr_hash, OP_EQUALVERIFY, OP_CHECKSIG]
              )

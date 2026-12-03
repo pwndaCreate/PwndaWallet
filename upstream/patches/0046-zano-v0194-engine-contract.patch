@@ -1,0 +1,153 @@
+Grove PATCH-46: ZANO meets two contracts v0.19.4's engine added for xmr-family coins
+
+Written 2026-12-01 for the v0.19.4 bump. Both faults were found by reading
+the signature audit's "methods the engine newly calls" list line by line,
+before anything ran. A clean rebase, pyflakes and the audit's TypeError
+check all pass over both: neither is a signature mismatch.
+
+FAULT A -- ensureWalletSynced (every ZANO offer, bid and accept)
+
+v0.19.4 (9c4b75ee, "xmr: check both wallets are ready before posting or
+accepting") replaced
+
+    if c in self.xmr_based_coins:
+        continue  # TODO
+
+in BasicSwap.checkCoinsReady with `ci.ensureWalletSynced()`. checkCoinsReady
+runs before every offer post, bid post, accept and auto-accept. ZANO is in
+xmr_based_coins without inheriting XMRInterface, and had no such method, so
+every ZANO offer, bid and accept would have raised
+
+    AttributeError: 'ZanoInterface' object has no attribute 'ensureWalletSynced'
+
+The fix follows XMRInterface.isChainSynced: TemporaryError while the daemon
+is behind the network's advertised height (getinfo max_net_seen_height), or
+the main wallet is more than two blocks behind the daemon. The heights are
+reconciled first (daemon /getheight is the chain SIZE; the wallet's
+current_height is the TOP BLOCK, size - 1), as _waitWalletRescanned
+documents. A passing check is cached for 30 s, as XMR's is. The main
+wallet's identity is confirmed (or the PATCH-37 refusal raised) the same way
+getWalletInfo does it.
+
+FAULT B -- publishBLockTx's return shape (fund-affecting)
+
+v0.19.1 accepted either form:
+
+    result = ci_to.publishBLockTx(...)
+    if isinstance(result, tuple): ...
+
+v0.19.4 (364817a1) unpacks directly, in sendXmrBidCoinBLockTx and in
+protocols/evm_xmr_swap_1.py:
+
+    b_lock_tx_id, b_lock_vout = ci_to.publishBLockTx(...)
+
+ZanoInterface.publishBLockTx returned bare bytes. The Zano transfer goes out
+first, so coin B would have been locked on chain and THEN the unpack raised
+ValueError, which is not transient: the engine would never have recorded the
+lock it had just sent. It now returns (tx_hash, None), as XMRInterface does.
+
+CHECKED, NOT CHANGED -- the batched coin-B path
+
+With Smart Buy legs the engine may pay several coin-B locks in one
+transaction (ci_to.publishBLockTxs). ZanoInterface lacks that method and
+inherits max_batched_lock_outputs() -> None ("unbounded"), which looked like
+a third fault. It is not reachable: the batch is assembled only when
+`hasattr(ci_to, "publishBLockTxs")` (sendXmrBidCoinBLockTx), so a ZANO
+coin B always takes the single-lock path patched above.
+
+Verification: scripts/swap/verify-zano-interface.py, new sections. It
+asserts ensureWalletSynced exists, raises TemporaryError when the wallet or
+daemon lags and passes when synced, and that publishBLockTx returns a
+2-tuple whose first element is the transfer's tx hash. Both were run on the
+tree without this patch first and went red.
+
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0), after PATCH-45.
+Marker: PWNDA-PATCH-46
+---
+---
+diff --git a/basicswap/interface/zano/zano.py b/basicswap/interface/zano/zano.py
+index 6873715..2ee0875 100644
+--- a/basicswap/interface/zano/zano.py
++++ b/basicswap/interface/zano/zano.py
+@@ -132,6 +132,7 @@
+ 
+ import logging
+ import secrets
++import time
+ 
+ import basicswap.util_xmr as xmr_util
+ from basicswap.contrib.MoneroPy.base58 import decode as xmr_b58decode
+@@ -833,6 +834,48 @@ class ZanoInterface(CoinInterface):
+                     continue
+                 raise
+ 
++    def ensureWalletSynced(self) -> None:
++        """PWNDA-PATCH-46 (Fault A): refuse, transiently, while the wallet lags.
++
++        v0.19.4 (9c4b75ee) replaced `if c in self.xmr_based_coins: continue`
++        in checkCoinsReady with `ci.ensureWalletSynced()`, called before every
++        offer post, bid post, accept and auto-accept. ZanoInterface sits in
++        xmr_based_coins without inheriting XMRInterface, so without this every
++        ZANO offer, bid and accept raised AttributeError.
++
++        Same rule as XMRInterface.isChainSynced: the daemon must not be behind
++        what the network advertises, and the wallet must be within two blocks
++        of the daemon. Heights are reconciled first, as _waitWalletRescanned
++        explains: the daemon's /getheight is the chain SIZE, the wallet's
++        current_height is the TOP BLOCK height (size - 1).
++
++        The main wallet's identity is confirmed (or refused) the same way
++        getWalletInfo does it, so a node never posts on the wrong host wallet.
++        """
++        now = time.monotonic()
++        if now < getattr(self, "_pwnda_synced_until", 0.0):
++            return
++        with self._mx_wallet:
++            self._cacheMainWalletIdentityIfUnset("sync check")
++            if (
++                self._cached_main_wallet_address is None
++                and getattr(self, "_pwnda_identity_refusal", None) is not None
++            ):
++                raise TemporaryError(self._pwnda_identity_refusal)
++            daemon_size = int(self.getChainHeight())
++            info = self.rpc2("getinfo", timeout=self._rpctimeout)
++            network = int(info.get("max_net_seen_height", 0) or 0)
++            if network > daemon_size:
++                raise TemporaryError(
++                    f"{self.coin_name()} daemon is syncing ({daemon_size}/{network})"
++                )
++            wallet_top = self.rpc_wallet("get_wallet_info").get("current_height")
++            if wallet_top is None or int(wallet_top) + 1 + 2 < daemon_size:
++                raise TemporaryError(
++                    f"{self.coin_name()} wallet is syncing ({wallet_top}/{daemon_size - 1})"
++                )
++        self._pwnda_synced_until = now + 30
++
+     def getWalletInfo(self):
+         with self._mx_wallet:
+             # PWNDA-PATCH-35: see _cacheMainWalletIdentityIfUnset.
+@@ -1036,7 +1079,7 @@ class ZanoInterface(CoinInterface):
+         output_amount: int,
+         feerate: int,
+         unlock_time: int = 0,
+-    ) -> bytes:
++    ) -> tuple[bytes, int | None]:
+         with self._mx_wallet:
+             Kbv = self.getPubkey(kbv)
+             shared_addr: str = xmr_util.encode_address(Kbv, Kbs, self._addr_prefix)
+@@ -1065,7 +1108,14 @@ class ZanoInterface(CoinInterface):
+                 )
+             )
+             tx_hash: bytes = bytes.fromhex(rv["tx_hash"])
+-            return tx_hash
++            # PWNDA-PATCH-46 (Fault B): (txid, vout), as XMRInterface returns.
++            # Since v0.19.4 (364817a1) sendXmrBidCoinBLockTx unpacks the result
++            # directly -- `b_lock_tx_id, b_lock_vout = ci_to.publishBLockTx(...)`
++            # -- where v0.19.1 accepted bare bytes too. Returning bytes there
++            # raised ValueError AFTER the transfer had gone out, so coin B was
++            # locked on chain and the engine never recorded the lock. A
++            # CryptoNote transfer has no vout the engine can use: None, as XMR.
++            return tx_hash, None
+ 
+     def findTxB(
+         self,

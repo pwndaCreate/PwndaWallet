@@ -12,11 +12,17 @@
 ~~Nineteen patches, in five groups.~~ ~~Thirty-three as of 2026-09-11~~ ~~Thirty-seven
 files as of 2026-09-15 (`+p36`)~~ ~~Thirty-eight files as of 2026-09-17 (`+p37`)~~
 ~~Thirty-nine files as of 2026-10-14 (`+p38`)~~ ~~Forty-one files as of 2026-10-15
-(`+p40`)~~ **Forty files as of 2026-10-29 (`+p39`); the series was rebased onto
-v0.19.1 that day, which RETIRED three patches upstream made unnecessary (0009,
-0029, 0034 — see "Retired" below), cut 0010 to its half upstream still needs,
-and added 0042 and 0043; 0044 followed on 2026-11-02 (forty-one files,
-`+p40`)**. Numbers are never reused, so the series now has gaps.
+(`+p40`)~~ ~~Forty files as of 2026-10-29 (`+p39`), forty-one on 2026-11-02
+(`+p40`)~~ ~~Forty-two files as of 2026-12-01 (`+p41`)~~ **Forty-five files
+as of 2026-12-02 (`+p44`): 0047 (BCH light mode finds its lock by address,
+Fault C), 0048 (messages for a parked coin are kept) and 0049 (BCH light mode
+signs a coin B spend the BCH way, Fault D) were added the day
+after the series was rebased onto v0.19.4, which RETIRED 0010 (upstream
+`eee69c9c` fixed its remaining half — see "Retired" below) and added 0045
+(ZEPH moves 19 -> 901, key-neutrally) and 0046 (ZANO meets v0.19.4's
+xmr-family contract)**. Earlier: on 2026-10-29 the rebase onto v0.19.1 retired 0009, 0029 and 0034 and added
+0042 and 0043; 0044 followed on 2026-11-02. Numbers are never reused, so the
+series has gaps.
 The group prose below stops at 12. It has been drifting since 0020 and this note is
 not a fix for that — it is a pointer to the authority, which is the series itself:
 
@@ -26,12 +32,46 @@ node scripts/apply-engine-patches.mjs --check --target <runtime>
 
 That prints every patch, whether it is present, and the engine level it adds up
 to. One patch is EXEMPT (0022 touches only `tests/`, which an assembled runtime
-does not ship), so forty-one files yield `+p40`. `src-tauri/src/grove.rs`'s
+does not ship), so forty-five files yield `+p44`. `src-tauri/src/grove.rs`'s
 `EXPECTED_PATCH_LEVEL` is pinned to that count by
 `grove::tests::expected_patch_level_matches_the_series`, which recomputes it from
 this directory — so the number cannot drift silently even while this prose does.
 
-The newest is **0044-cn-follower-blocks-target.patch** (`+p40`, 2026-11-02),
+The newest is **0049-bch-electrum-coin-b-spend-signature.patch** (`+p44`,
+2026-12-02), found by the first BCH electrum regtest run to get past Fault C:
+with BCH as coin B, `spendBLockTx` signs through `signTxWithKey`, which in
+electrum mode was btc.py's local signer (BIP-143 without the fork id, a segwit
+witness, the segwit marker). A BCH node cannot parse that ("TX decode failed"),
+so every light-mode BCH coin B redeem and refund-path recovery failed. 0049
+signs it as BCHN does (`verify-bch-electrum.py` § 11).
+
+Before it, **0047-bch-electrum-lock-by-address.patch** and
+**0048-park-messages-for-inactive-coins.patch** (`+p43`, 2026-12-02). 0047
+closes Fault C, open since the v0.19.1 bump: a BCH lock's txid changes when it
+is signed, the follower holds the pre-signing one, and in electrum mode nothing
+re-found it (RPC mode block-scans for the script; PATCH-18 turns that off), so
+`_getLockTxHeightElectrum` reported the stale txid "in the mempool" for ever and
+every BCH light-mode swap stalled at state 28. It now looks the lock up by its
+address and returns the real txid under `"txid"`, which the engine's own BCH path
+already adopts (`verify-bch-electrum.py` § 10). 0048: a Grove node parks ZEPH and
+ZANO for a session when the vault is locked at start, and `processMsg` drops a
+message for a parked coin. The next start used to replay it from the unread
+inbox; v0.19.4 (`7a3f8b81`) marks messages read, so an accept or lock release
+that arrived while parked was lost. 0048 parks such messages in `kv_string` and
+replays them at start and after unlock (`verify-parked-messages.py`).
+
+Before them, **0045-zeph-renumber-migration.patch** and
+**0046-zano-v0194-engine-contract.patch** (`+p41`, 2026-12-01). Upstream v0.19.2
+gave Coins id 19 to ETH, so ZEPH is now 901; 0045 keeps its keys deriving with 19
+(`pwnda_derivation_id`, in `getPathKey`/`getWalletKey`) and rewrites a datadir's
+stored ZEPH ids once, behind the KV flag `pwnda_zeph_id_migrated`, refusing if a
+coin-19 row is really ETH (`verify-zeph-renumber.py`). 0046 gives ZANO the
+`ensureWalletSynced` v0.19.4's `checkCoinsReady` now calls on every xmr-family
+coin, and makes `publishBLockTx` return the `(txid, vout)` the engine now
+unpacks — the second was fund-affecting: the Zano transfer went out and then the
+unpack raised (`verify-zano-interface.py` § 12, `audit-grove-signatures.py` § 3).
+
+The one before them is **0044-cn-follower-blocks-target.patch** (`+p40`, 2026-11-02),
 found by the v0.19.1 regtest matrices after every offline gate had passed:
 v0.19.1 reads `chainparams()["blocks_target"]` for every coin B
 (`getConfirmAllowance`), every upstream coin declares it, and the ZEPH/ZANO
@@ -169,11 +209,11 @@ gitignored workspace.
 | 7 | `0007-electrum-funding-safety.patch` | chain-A swap-lock funding refuses malleable inputs; change-output and fee-sizing fixes for legacy wallets | `PWNDA-PATCH-7` | no — embedder policy |
 | 8 | `0008-xmr-host-wallet-checks.patch` | the engine **accepts** a host-managed Monero main wallet's identity, and refuses to send from a wallet that drifted underneath it | `PWNDA-PATCH-8` | no — embedder policy |
 | 9 | ~~`0009-change-address-first-unused.patch`~~ | **RETIRED 2026-10-29** — upstream fixed it in v0.19.1 (`3b6040a8`). See "Retired" below | `PWNDA-PATCH-9` | upstream's own now |
-| 10 | `0010-redeem-duplicate-broadcast-tolerance.patch` | electrum `isTxExistsError` recognises an already-MINED duplicate (the coin-A refund path reads it). Its redeem half was retired 2026-10-29: upstream v0.19.1 records the redeem before publishing it (`22540603`) | `PWNDA-PATCH-10` | **candidate — upstream bug, not policy** |
+| 10 | ~~`0010-redeem-duplicate-broadcast-tolerance.patch`~~ | **RETIRED 2026-12-01** — upstream fixed its remaining `isTxExistsError` half in v0.19.2 (`eee69c9c`); its redeem half went 2026-10-29 (`22540603`). See "Retired" below | `PWNDA-PATCH-10` | upstream's own now |
 | 11 | `0011-recover-stalled-bid-endpoint.patch` | a gated `pwndarecover` that re-queues the engine's own next step for a bid stuck in `BID_ERROR` | `PWNDA-PATCH-11` | no — embedder policy |
 | 12 | `0012-import-account-address-endpoint.patch` | `pwndaimportaddress` — teach the engine about an address of its own account that its bookkeeping missed | `PWNDA-PATCH-12` | no — host-repair surface |
 | 13 | `0013-zephyr-coin-module.patch` | new `interface/zephyr/` coin module (`chainparams`/`core`/`zephyr`, modelled on `wow`/`xmr`, re-ported from REU26's proven #531 interface) — new files only, no shared-file edits | `PWNDA-PATCH-13` | no — upstream declined the coin (chain-health grounds, #531) |
-| 14 | `0014-zephyr-registration.patch` | registers `Coins.ZEPH` (id 19) into `chainparams.py`, `basicswap.py` (factory + poll thread), `bin/prepare.py`, `bin/run.py`, `ui/page_settings.py` | `PWNDA-PATCH-14` | no — embedder policy |
+| 14 | `0014-zephyr-registration.patch` | registers `Coins.ZEPH` (id **901** since 2026-12-01; 19 before, which upstream gave to ETH in v0.19.2 — its keys still derive with 19, see 45) into `chainparams.py`, `basicswap.py` (factory + poll thread), `bin/prepare.py`, `bin/run.py`, `ui/page_settings.py` | `PWNDA-PATCH-14` | no — embedder policy |
 | 15 | `0015-zano-coin-module.patch` | new `interface/zano/` coin module (`ZanoInterface`, a JWT wallet-rpc client, `_external_main_wallet`), re-ported from REU26's 1,340-line interface — new files only | `PWNDA-PATCH-15` | no — Zano-side wallet change (`generate_from_keys`) needed first |
 | 16 | `0016-zano-registration.patch` | registers `Coins.ZANO` (id 16, upstream's own reserved-but-commented slot) into `chainparams.py`, `basicswap.py` (factory, poll thread, scratch/JWT allowlist copies; the `getTotalBalance` `getbalance` branch moved to `ZanoInterface.getBalances` in 0042 when v0.19.1 deleted that function), `bin/prepare.py` — serialised by B-INT against the tree with 14 already applied (both patches edit the same `Coins` enum / `scriptless_coins` / `xmr_based_coins` region; merged, not chosen between) | `PWNDA-PATCH-16` | no — embedder policy |
 | 17 | `0017-cn-follower-host-wallet-guards.patch` | wrong-wallet assertion for `ZanoInterface.publishBLockTx`, PATCH-8-shaped (ZEPH needs none — `ZEPHInterface` inherits `XMRInterface`, already covered by patch 8) | `PWNDA-PATCH-17` | no — embedder policy |
@@ -187,9 +227,14 @@ gitignored workspace.
 | 25 | `0025-host-wallet-prepare-and-auth-failfast.patch` | prepare writes but does not initialise a **host-managed** wallet coin (`CoinPrepareModule.host_managed_wallet`: ZEPH, ZANO); `waitForDaemonRPC` stops retrying a credential rejection — the ten-minute `--addcoin=zano` stall (2026-09-04) | `PWNDA-PATCH-25` | no — embedder policy (the fail-fast hunk alone is a candidate) |
 | 26 | `0026-cn-console-ui-registration.patch` | ZEPH and ZANO registered across the console UI beside Wownero: settings page + template gates (zano), offers page (ZEPH), and the JS coin registries (`coin-manager`, `cache-manager`, `notification-manager`, `amm-tables`, `bid-page`, `price-manager`, `api-manager`, `config-manager`, `offers-pricechart`). Binary icons ride in `upstream/patches/assets/` and are copied by the applier | `PWNDA-PATCH-26` | no — upstream declined ZEPH; ZANO pending its wallet change — a Jinja comment inside the `coin_data` set-tag broke every console page on first deploy (2026-09-04); `scripts/swap/verify-console-templates.py` compiles all templates and is part of the re-verify list |
 | 27 | `0027-settle-redeemed-bid-error.patch` | `pwndaRecoverStalledBid` settles a `BID_ERROR` bid whose chain-A redeem is already confirmed (≥ 1 confirmation via the electrum backend or the node/wallet RPC): `SCRIPT_TX_REDEEMED` → `SWAP_COMPLETED` for the redeeming side, deactivated, `settled: true` in the reply. The 2026-08-23 mainnet bid sat "in progress" for twelve days because PATCH-11 could only re-queue a redeem the chain had already accepted. Called by the supervisor's bid janitor | `PWNDA-PATCH-27` | no — upstream's exit is `manualBidUpdate` (arbitrary state); this takes none |
+| 45 | `0045-zeph-renumber-migration.patch` | ZEPH's renumber 19 -> 901 made key-neutral: `pwnda_derivation_id` keeps `getPathKey`/`getWalletKey` building ZEPH's paths with 19, and `pwndaMigrateZephId` (run in `start()` right after `upgradeDatabaseData`) rewrites stored ZEPH ids once, behind `pwnda_zeph_id_migrated`, refusing when a coin-19 row is ETH. Must be safe mid-swap: a shipped build installs its engine at the next start with no in-flight gate | `PWNDA-PATCH-45` | no — Grove's own coin |
+| 46 | `0046-zano-v0194-engine-contract.patch` | `ZanoInterface.ensureWalletSynced` (v0.19.4's `checkCoinsReady` calls it before every offer, bid and accept) and `publishBLockTx` returning `(tx_hash, None)` (v0.19.4 unpacks it after the transfer has gone out). The batched coin-B path was checked and is unreachable for ZANO (`hasattr(ci_to, "publishBLockTxs")`) | `PWNDA-PATCH-46` | no — Grove's own coin |
+| 47 | `0047-bch-electrum-lock-by-address.patch` | Fault C: `BCHInterface.getLockTxHeight`'s electrum branch finds the lock by its address (`_pwndaFindLockTxidElectrum`: an unspent output of exactly the bid amount, else the address history) and returns the real txid under `"txid"`, which `basicswap.py` already adopts for BCH. Without it the follower watched the pre-signing txid, which an electrum server never knows, and every BCH light-mode swap stalled at state 28 | `PWNDA-PATCH-47` | candidate — upstream's own electrum mode has the same gap |
+| 48 | `0048-park-messages-for-inactive-coins.patch` | `processMsg`'s `InactiveCoin` handler parks a bid-flow message in `kv_string` (`pwnda_parked_msg:<msgid>`) instead of dropping it; `start()` replays after its unread-inbox scan, `unlockWallets` after `loadFromDB`. Still parked: re-parked with its first park time; older than 3 days: dropped. Offers are not parked | `PWNDA-PATCH-48` | no — upstream has no parked coins |
+| 49 | `0049-bch-electrum-coin-b-spend-signature.patch` | Fault D: `BCHInterface._signTxWithKeyLocal` — the FORKID sighash over the key's P2PKH script, `<sig+0x41> <pubkey>` in the scriptSig, no witness, the amount read from the prevout. btc.py's version (the only one electrum mode had) wrote a segwit witness; its one caller is `spendBLockTx`, so every light-mode BCH coin B redeem and recovery was refused "TX decode failed" | `PWNDA-PATCH-49` | candidate — upstream's own electrum mode has the same gap |
 | 28 | `0028-zephyr-coingecko-id.patch` | Since v0.19.0: `rate_ids` (the oracle ids) for ZEPH and ZANO in their chainparams. ZEPH prices as CoinGecko `zephyr-protocol`, not its chain name `zephyr`, which is a DIFFERENT CoinGecko asset trading at ~4% of ZEPH's price (67.27 ZEPH read $1.19 in the console against the wallet's $27.08). Until v0.18.9 this was an exception in `BasicSwap.getExchangeName`; upstream moved every id into `rate_ids` and `oracles.getExchangeName` has no fallback, so without the entries any rate lookup that includes ZEPH or ZANO raises `KeyError` | `PWNDA-PATCH-28` | yes, if Zephyr lands upstream |
 
-Applies to: **basicswap `v0.19.1`** (`de61f913cbe7c9289dcc735df505daa6f8b19385`), since 2026-10-29 (staged; the deploy is separate). Rebased by cherry-picking one commit per patch onto the tag and resolving by hand. 0003, 0005, 0008, 0014, 0016, 0018, 0023, 0024 and 0037 were regenerated, and each header says what moved; 0005 also gained a guard (`encryptIfUnencrypted` never runs on the host's wallet), 0016 lost its `getTotalBalance` branch (moved to 0042) and 0018 its `getDestForAddress` (upstream ships one). 0010 was cut to its `btc.py` half and has a new header. 0009, 0029 and 0034 were retired (below). 0042 and 0043 are new. The other 26 apply unchanged; only their `Applies to` line moved. The `createoffers.py` asset was refreshed to v0.19.1's. Previously `v0.19.0` (`277b46b0278f1cc76199f7e847988647a1b36e38`), since 2026-10-06: 0007, 0014, 0016, 0018, 0020, 0021, 0026, 0028 and 0037 were regenerated by a git rebase, and 0008 was revised to guard upstream's new `publishBLockTxs`; each says so in its header. 0018 also gained the `cursor`/`prevouts` parameters its `fundSCLockTx` override had been missing since v0.18.7. The other 28 apply unchanged; only their `Applies to` line moved. Previously `v0.18.9` (`5471e609b9fbcba1a528dac60e2e06fc2f1a8ca4`), since 2026-09-17, when 0003, 0018, 0019, 0023, 0024 and 0027 were regenerated for upstream's type-hint refactor and 0035 so `git apply` accepts it. Before that `v0.18.7` (`079a0d43ed16590eecda2f3d6a3481f847360175`).
+Applies to: **basicswap `v0.19.4`** (`02f02e0d2f7a23b118886f0dca742c25e18e0ba0`), since 2026-12-01 (staged; the deploy is separate). Rebased by cherry-picking one commit per patch onto the tag (`.swap-sidecar-work/bump-v0.19.4/tools/pick.sh`) and resolving eleven conflicts by hand. 0004, 0007, 0014, 0016, 0018, 0020, 0021, 0025, 0026, 0036, 0037 and 0043 were regenerated, and each header says what moved: 0007 now prices through upstream's `feeForVSize`, 0025's fail-fast sits in the rewritten `startup_timeout` loop, 0036 moved into `activateBidOrRetry` (deliberately not into its retry set), and 0014/0020/0026 carry ZEPH's new id 901. 0010 was retired (below). 0045 and 0046 are new. The other 28 apply unchanged; only their `Applies to` line moved. The `createoffers.py` asset was refreshed to v0.19.4's. Previously `v0.19.1` (`de61f913cbe7c9289dcc735df505daa6f8b19385`), since 2026-10-29. Rebased by cherry-picking one commit per patch onto the tag and resolving by hand. 0003, 0005, 0008, 0014, 0016, 0018, 0023, 0024 and 0037 were regenerated, and each header says what moved; 0005 also gained a guard (`encryptIfUnencrypted` never runs on the host's wallet), 0016 lost its `getTotalBalance` branch (moved to 0042) and 0018 its `getDestForAddress` (upstream ships one). 0010 was cut to its `btc.py` half and has a new header. 0009, 0029 and 0034 were retired (below). 0042 and 0043 are new. The other 26 apply unchanged; only their `Applies to` line moved. The `createoffers.py` asset was refreshed to v0.19.1's. Previously `v0.19.0` (`277b46b0278f1cc76199f7e847988647a1b36e38`), since 2026-10-06: 0007, 0014, 0016, 0018, 0020, 0021, 0026, 0028 and 0037 were regenerated by a git rebase, and 0008 was revised to guard upstream's new `publishBLockTxs`; each says so in its header. 0018 also gained the `cursor`/`prevouts` parameters its `fundSCLockTx` override had been missing since v0.18.7. The other 28 apply unchanged; only their `Applies to` line moved. Previously `v0.18.9` (`5471e609b9fbcba1a528dac60e2e06fc2f1a8ca4`), since 2026-09-17, when 0003, 0018, 0019, 0023, 0024 and 0027 were regenerated for upstream's type-hint refactor and 0035 so `git apply` accepts it. Before that `v0.18.7` (`079a0d43ed16590eecda2f3d6a3481f847360175`).
 Rebased from `v0.17.9` on 2026-08-26 — only **0006** needed a change, and only its
 first hunk's context (upstream reshaped the `basicswap_util` import into a
 parenthesized multi-import). 1–12 verified by `git apply` AND by
@@ -221,11 +266,13 @@ independent of 13–17 (disjoint files) but 19 depends on 3 and 18 both being pr
 A patch is retired when upstream fixes the same bug. Its number is never reused,
 its file is deleted, and the suite that checked it now checks UPSTREAM's
 behaviour, so a regression upstream still goes red here. The old files are in git
-history and in `.swap-sidecar-work/bump-v0.19.1/patches-v0.19.0-backup/`.
+history and in `.swap-sidecar-work/bump-v0.19.1/patches-v0.19.0-backup/` and
+`.swap-sidecar-work/bump-v0.19.4/patches-v0.19.1-backup/`.
 
 | # | retired | upstream's fix | what checks it now |
 |---|---|---|---|
 | 9 | 2026-10-29, at v0.19.1 | `3b6040a8` "electrum: hand out the lowest unused wallet address index". Its body names our exact bug; `getNewInternalAddress` is deleted and change comes from `getNewAddress` → `_findReusableAddress`. Follow-ups `643b951e`, `70dcbb4a`, `54b4110e` extend the pool past proven history and claim/release change around tx templates | no Grove suite (none checked 0009 either); upstream's `tests/basicswap/test_wallet_address_issuance.py`, added in those commits. The host mirrors the rule in `src/wallets/utxo-account.ts` |
+| 10 (the rest) | 2026-12-01, at v0.19.4 | `eee69c9c` "recognise the tx exists error text of bitcoin core 28 and later": `isTxExistsError` matches "transaction already in block chain" or "transaction outputs already in utxo set", case-insensitively, for every connection type — exactly the electrum branch 0010 added. Upstream also calls it on the initiate and lock-B republish paths | `verify-redeem-recovery-patches.py` (the verbatim 2026-08-23 electrum error must be recognised; no connection-type gate may remain) |
 | 10 (redeem half) | 2026-10-29, at v0.19.1 | `22540603` "rebroadcast adaptor swap lock spends until they confirm": the coin-A redeem is recorded before it is published, through `sendRedeemTxn`, which logs a failed publish and rebroadcasts. The `isTxExistsError` half is NOT fixed upstream and stays in 0010 | `verify-redeem-recovery-patches.py` (record-before-publish, publish failure not raised) |
 | 29 | 2026-10-29, at v0.19.1 | `2aa85e88` "don't cap checks on B side transient errors" removed the 10-error `BID_ERROR` escalation outright; `ee98d3e0` raises `ChainNotSyncedError` for an unsynced chain B and only warns | `verify-redeem-recovery-patches.py` (no lifetime count, no escalation) |
 | 34 | 2026-10-29, at v0.19.1 | `c1171024` "sign the mercy tx against the swipe key's own hash" — the exact line 0034 changed. The regenerated body would have added only a comment | the mercy-tx regtest case in `scripts/swap/tests/zano_matrix.py` |

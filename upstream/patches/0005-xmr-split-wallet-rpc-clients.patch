@@ -49,7 +49,7 @@ deployment and for the WOW interface that subclasses this one.
 
 Not an upstream-PR candidate: it exists to serve an embedding host.
 
-Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385)
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0)
 Marker in patched source: PWNDA-PATCH-5
 ---
  basicswap/interface/xmr/xmr.py | 105 ++++++++++++---

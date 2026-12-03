@@ -15,7 +15,7 @@ and stay unconditional, so Ctrl-C / terminate handling is unchanged.
 No-op on every POSIX platform. Upstream-PR candidate; the operator elected to
 submit this one.
 
-Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385)
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0)
 Marker in patched source: PWNDA-PATCH-1
 ---
  basicswap/bin/run.py | 6 +++++-

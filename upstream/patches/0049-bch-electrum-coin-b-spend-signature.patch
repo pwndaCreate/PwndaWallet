@@ -1,0 +1,132 @@
+Grove PATCH-49: BCH light mode signs a coin B lock spend the BCH way (Fault D)
+
+Written 2026-12-02. Found by the first BCH electrum regtest run to get past
+Fault C (PATCH-47): with BCH as coin B (LTC -> BCH), the leader's redeem of
+the BCH lock and, on the refund path, the follower's recovery of it both
+failed:
+
+    spendBLockTx failed for bid ... with error Electrum error: {'code': 1,
+    'message': 'the transaction was rejected by network rules.\n\nTX decode failed\n'}
+
+and the bid went to BID_ERROR with the coin B lock unspent. Fund-affecting:
+on the success path the follower had already redeemed coin A, so the leader
+was left with a coin B lock it could not spend; on the refund path the
+follower could not take its own coin B back. The spending key is held in
+both cases, so the coins were recoverable by a correct signer, never lost.
+
+ROOT CAUSE
+
+spendBLockTx (btc.py) signs through signTxWithKey. In RPC mode that asks
+the node (signrawtransactionwithkey), and BCHN signs a P2PKH input with the
+FORKID sighash in its scriptSig, which is why RPC mode never showed this.
+In electrum mode there is no node, and btc.py's _signTxWithKeyLocal:
+
+  - computes a BIP-143 sighash WITHOUT BCH's fork id (hashtype 0x01);
+  - writes the signature into a segwit WITNESS;
+  - serializes with the segwit marker (bytes 4..5 = 00 01).
+
+A BCH node reads byte 4 as an input count of zero and cannot parse the
+rest. PATCH-18 overrode the WALLET signer (_signTxWithWalletElectrum) for
+exactly this reason but not the KEY signer, whose only caller is
+spendBLockTx.
+
+THE FIX
+
+BCHInterface._signTxWithKeyLocal does what BCHN does: the FORKID preimage
+(SegwitV0SignatureHash with hashtype 0x41, the same code PATCH-18's wallet
+signer uses) over the P2PKH script of the key's own pubkey hash, the
+signature and pubkey in the scriptSig, no witness. The amount it commits
+to is the prevout's, read from the server (as a node reads its UTXO set),
+so a lock funded with a different amount than expected still signs
+validly; the caller's prev_amount is the fallback. A key that does not own
+the output is refused.
+
+Verification: scripts/swap/verify-bch-electrum.py Section 11 drives the
+real spendBLockTx against a stub server and checks the broadcast bytes as a
+BCH node would: no segwit marker, the no-witness serialization, a scriptSig
+of <sig+0x41> <pubkey>, and a signature that verifies against an
+independently built FORKID digest and NOT against a different amount.
+Without this patch six checks fail and btc.py's signer is shown emitting
+the 00 01 marker. Live: bch_electrum_matrix.py test_12 (redeem) and test_14
+(recovery).
+
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0), after PATCH-48.
+Marker: PWNDA-PATCH-49
+---
+---
+diff --git a/basicswap/interface/bch/bch.py b/basicswap/interface/bch/bch.py
+index 57ae301..b92b596 100644
+--- a/basicswap/interface/bch/bch.py
++++ b/basicswap/interface/bch/bch.py
+@@ -1079,6 +1079,71 @@ class BCHInterface(BTCInterface):
+     def setTxSignature(self, tx_bytes: bytes, stack) -> bytes:
+         return tx_bytes
+ 
++    def _signTxWithKeyLocal(
++        self, tx: bytes, key: bytes, prev_amount: int | None = None
++    ) -> bytes:
++        """PWNDA-PATCH-49: sign input 0 with `key`, BCH's way, in electrum mode.
++
++        BTCInterface.signTxWithKey asks the node (signrawtransactionwithkey)
++        in RPC mode, and BCHN signs a P2PKH input with the FORKID sighash in
++        its scriptSig. In electrum mode there is no node, and btc.py's
++        _signTxWithKeyLocal computes a BIP-143 sighash WITHOUT the fork id and
++        writes the signature into a segwit WITNESS, then serializes with the
++        segwit marker. A BCH node cannot even parse that:
++
++            the transaction was rejected by network rules.
++            TX decode failed
++
++        Its one caller is spendBLockTx: the leader redeeming a BCH coin B, and
++        the follower recovering it on the refund path. Both failed in light
++        mode (BID_ERROR), and the coin B lock stayed where it was.
++
++        This does what BCHN does: the FORKID preimage over the P2PKH script of
++        the key's own pubkey hash, the signature and pubkey in the scriptSig,
++        no witness. The amount the signature commits to is the PREVOUT's, read
++        from the server when it has the tx (as a node reads its UTXO set), so
++        a lock funded with more or less than expected still signs validly;
++        `prev_amount` is the fallback. The same preimage code signs every
++        wallet input in _signTxWithWalletElectrum (PATCH-18).
++        """
++        pk = PrivateKey(key)
++        pubkey = pk.public_key.format()
++        script_code = self.getScriptForPubkeyHash(hash160(pubkey))
++        parsed_tx = self.loadTx(tx)
++        ensure(len(parsed_tx.vin) > 0, "PWNDA-PATCH-49: tx has no inputs")
++
++        value = prev_amount
++        backend = self.getBackend()
++        prevout = parsed_tx.vin[0].prevout
++        if backend:
++            prev_hex = None
++            try:
++                prev_hex = backend.getTransactionRaw(i2h(prevout.hash))
++            except Exception as e:
++                self._log.debug(f"PWNDA-PATCH-49: prevout fetch failed: {e}")
++            if prev_hex:
++                prev_tx = self.loadTx(bytes.fromhex(prev_hex))
++                ensure(
++                    prevout.n < len(prev_tx.vout),
++                    "PWNDA-PATCH-49: prevout index out of range",
++                )
++                prev_out = prev_tx.vout[prevout.n]
++                ensure(
++                    bytes(prev_out.scriptPubKey) == bytes(script_code),
++                    "PWNDA-PATCH-49: the key does not own the output it is asked to spend",
++                )
++                value = prev_out.nValue
++        if value is None:
++            raise ValueError("PWNDA-PATCH-49: no prevout amount to sign over")
++
++        sighash = SegwitV0SignatureHash(
++            script_code, parsed_tx, 0, BCH_SIGHASH_FORKID, value
++        )
++        sig = pk.sign(sighash, hasher=None) + bytes((BCH_SIGHASH_FORKID & 0xFF,))
++        parsed_tx.vin[0].scriptSig = CScript([sig, pubkey])
++        parsed_tx.wit.vtxinwit.clear()
++        return parsed_tx.serialize_without_witness()
++
+     def _signTxWithWalletElectrum(self, tx: bytes) -> bytes:
+         # PWNDA-PATCH-18: BCH has no segwit -- every wallet input here is a
+         # P2PKH prevout signed with the SIGHASH_FORKID preimage (BCH's

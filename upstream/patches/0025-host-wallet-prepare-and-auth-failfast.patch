@@ -39,19 +39,22 @@ Not an upstream candidate as written: `host_managed_wallet` is an embedder
 concept (upstream has no host-owned wallet-rpc). The fail-fast half is
 arguably upstream-worthy and is isolated in its own hunk.
 
+Rebased 2026-12-01 onto basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0). Upstream's 4d240fc8 rewrote waitForDaemonRPC around `startup_timeout` with one-second polling, and added no fail-fast on a credential rejection. The rejection check now opens the new `except`, before the timeout arithmetic, and still breaks to the same "Can't connect ... exiting" exit. Its comment is updated for the new loop; the strings matched and the behaviour are unchanged. The supervisor's startup_tries/startup_delay still work: getStartupTimeout keeps the deprecated path. The diff below is regenerated.
+
 diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
+index 0f1dacf..b44723d 100644
 --- a/basicswap/basicswap.py
 +++ b/basicswap/basicswap.py
-@@ -1844,6 +1844,21 @@
+@@ -2014,6 +2014,21 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                  self.coin_clients[coin_type]["interface"].testDaemonRPC(with_wallet)
                  return
              except Exception as ex:
 +                # PWNDA-PATCH-25: an authentication rejection is deterministic.
 +                # A wrong wallet-rpc secret does not become right by waiting,
-+                # so retrying it `startup_tries` times with a growing delay
-+                # (600 s at the defaults) only turns a misconfiguration into a
-+                # ten-minute stall -- observed 2026-09-04 on a ZANO wallet-rpc
-+                # answering 401 to every attempt. Fail at once with the reason.
++                # so polling it every second until `startup_timeout` (600 s by
++                # default) only turns a misconfiguration into a ten-minute
++                # stall -- observed 2026-09-04 on a ZANO wallet-rpc answering
++                # 401 to every attempt. Fail at once with the reason.
 +                if any(
 +                    s in str(ex)
 +                    for s in ("rejected the JWT", "(401)", "Unauthorized", "Unauthorised")
@@ -61,13 +64,14 @@ diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
 +                        "not retrying (PWNDA-PATCH-25)."
 +                    )
 +                    break
-                 wait_for: int = startup_delay * (1 + i)
-                 if any(
-                     log in str(ex)
+                 now: float = time.time()
+                 waited: int = int(now - started_at)
+                 if waited >= time_limit:
 diff --git a/basicswap/bin/prepare.py b/basicswap/bin/prepare.py
+index 0e4a10a..19edd33 100644
 --- a/basicswap/bin/prepare.py
 +++ b/basicswap/bin/prepare.py
-@@ -1079,6 +1079,21 @@
+@@ -1156,6 +1156,21 @@ def initialise_wallets(
              c = swap_client.getCoinIdFromName(coin_name)
              if module.provides_master_key:
                  continue
@@ -90,9 +94,10 @@ diff --git a/basicswap/bin/prepare.py b/basicswap/bin/prepare.py
                  logger.info(
                      f"Skipping daemon RPC wait for {getCoinName(c)} (electrum mode)."
 diff --git a/basicswap/interface/prepare_util.py b/basicswap/interface/prepare_util.py
+index faef9eb..33bca87 100644
 --- a/basicswap/interface/prepare_util.py
 +++ b/basicswap/interface/prepare_util.py
-@@ -154,6 +154,12 @@
+@@ -281,6 +281,12 @@ class CoinPrepareModule(ReleasePrepareModule):
      creates_wallet: bool = False  # Create the initial wallet through the core daemon
      provides_master_key: bool = False  # Other coin wallets are seeded from this coin
      reseed_note: bool = False  # Wallet can be initialised later from the ui
@@ -106,9 +111,10 @@ diff --git a/basicswap/interface/prepare_util.py b/basicswap/interface/prepare_u
      def getConfigSegment(self, ctx: PrepareContext) -> dict:
          raise NotImplementedError()
 diff --git a/basicswap/interface/zano/core.py b/basicswap/interface/zano/core.py
+index 25d0d9b..ad8626b 100644
 --- a/basicswap/interface/zano/core.py
 +++ b/basicswap/interface/zano/core.py
-@@ -151,4 +151,9 @@
+@@ -151,4 +151,9 @@ prepare_module = ZanoPrepare(
      version=ZANO_VERSION,
      version_tag=ZANO_VERSION_TAG,
      signers=zano_signers,
@@ -120,9 +126,10 @@ diff --git a/basicswap/interface/zano/core.py b/basicswap/interface/zano/core.py
  )
 \ No newline at end of file
 diff --git a/basicswap/interface/zephyr/core.py b/basicswap/interface/zephyr/core.py
+index 2b33f9f..69466ba 100644
 --- a/basicswap/interface/zephyr/core.py
 +++ b/basicswap/interface/zephyr/core.py
-@@ -219,4 +219,9 @@
+@@ -219,4 +219,9 @@ prepare_module = ZEPHPrepare(
      signers=zephyr_signers,
      rpc_user=ZEPH_RPC_USER,
      rpc_password=ZEPH_RPC_PWD,

@@ -48,11 +48,13 @@ Rebased 2026-10-06 onto basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36
 
 Rebased 2026-10-29 onto basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385): context only. unlockWallets now initialises encrypt_if_unencrypted before its loop and reads Particl's encryption inside it (588d8693). The first pin sync follows that initialisation; the second still runs after the loop. The diff below is regenerated; the change it makes is the same.
 
+Rebased 2026-12-01 onto basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0): context only. Upstream added the `_ensureOnion` check to update() right where this patch's pin sync goes; both are kept. The diff below is regenerated; the change it makes is the same.
+
 diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
-index d2350ed..076ac1f 100644
+index 09687b0..a86a76d 100644
 --- a/basicswap/basicswap.py
 +++ b/basicswap/basicswap.py
-@@ -575,6 +575,8 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -624,6 +624,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
          self._last_checked_delayed_auto_accept = 0
          self._last_checked_pending_routes = 0
          self._last_checked_pending_sweeps = 0
@@ -61,7 +63,7 @@ index d2350ed..076ac1f 100644
          self._pending_sweeps = {}
          self._possibly_revoked_offers = collections.deque([], maxlen=1000)
          self._expired_offer_revokes = collections.deque([], maxlen=1000)
-@@ -2234,6 +2236,10 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -2326,6 +2328,10 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
              self._read_zmq_queue = False
              # Set once Particl has verified the password
              encrypt_if_unencrypted: bool = False
@@ -72,7 +74,7 @@ index d2350ed..076ac1f 100644
              for c in self.getListOfWalletCoins():
                  if coin and c != coin:
                      continue
-@@ -2246,6 +2252,8 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -2338,6 +2344,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
                      raise
                  if c == Coins.PART:
                      encrypt_if_unencrypted = self.ci(c).isWalletEncrypted()
@@ -81,7 +83,7 @@ index d2350ed..076ac1f 100644
  
              if coin is None or coin == Coins.PART:
                  self._is_locked = False
-@@ -5448,6 +5456,76 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
+@@ -5704,6 +5712,76 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
          except Exception as e:
              self.log.debug(f"Error clearing cached balances: {e}")
  
@@ -158,9 +160,9 @@ index d2350ed..076ac1f 100644
      def getCachedMainWalletAddress(self, ci, cursor=None):
          db_key = "main_wallet_addr_" + ci.coin_name().lower()
          cached_addr = self.getStringKV(db_key, cursor)
-@@ -16415,6 +16493,11 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
-                 self._retryPendingSweeps()
-                 self._last_checked_pending_sweeps = now
+@@ -17137,6 +17215,11 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
+             if self.checkDue(now, self._last_checked_onion, 300):
+                 self._ensureOnion()
  
 +            # PWNDA-PATCH-37: keep the host-wallet pins current.
 +            if now - self._pwnda_last_pin_sync >= 60:
@@ -171,10 +173,10 @@ index d2350ed..076ac1f 100644
              self.logException(f"update {ex}")
  
 diff --git a/basicswap/interface/xmr/xmr.py b/basicswap/interface/xmr/xmr.py
-index f6642c2..b59f736 100644
+index 528120b..407425f 100644
 --- a/basicswap/interface/xmr/xmr.py
 +++ b/basicswap/interface/xmr/xmr.py
-@@ -134,6 +134,11 @@ class XMRInterface(CoinInterface):
+@@ -130,6 +130,11 @@ class XMRInterface(CoinInterface):
          self._have_checked_seed = False
          self._wallet_filename = coin_settings.get("wallet_name", "swap_wallet")
          self._cached_main_wallet_address = None
@@ -186,7 +188,7 @@ index f6642c2..b59f736 100644
  
          daemon_login = None
          if coin_settings.get("rpcuser", "") != "":
-@@ -313,9 +318,10 @@ class XMRInterface(CoinInterface):
+@@ -309,9 +314,10 @@ class XMRInterface(CoinInterface):
              # port fail loudly instead of silently operating on a stranger's
              # wallet.
              if self._cached_main_wallet_address is None:
@@ -200,7 +202,7 @@ index f6642c2..b59f736 100644
              return
          if is_default and self._cached_main_wallet_address is not None:
              try:
-@@ -337,6 +343,19 @@ class XMRInterface(CoinInterface):
+@@ -334,6 +340,19 @@ class XMRInterface(CoinInterface):
              except Exception:
                  pass
  
@@ -220,7 +222,7 @@ index f6642c2..b59f736 100644
      def _confirmMainWalletIdentity(self) -> None:
          # PWNDA-PATCH-8 (revised): re-read the main wallet-rpc connection's live
          # address and compare it to the identity confirmed earlier by openWallet's
-@@ -373,6 +392,12 @@ class XMRInterface(CoinInterface):
+@@ -370,6 +389,12 @@ class XMRInterface(CoinInterface):
          except Exception:
              open_wallet_addr = "UNKNOWN"
          if open_wallet_addr != self._cached_main_wallet_address:

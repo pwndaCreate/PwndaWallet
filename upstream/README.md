@@ -10,7 +10,42 @@ re-fetch deterministically from the pin table below on any machine.
 
 ## The pin (Phase-0 "pin an upstream release tag" — recorded 2026-08-15)
 
-> ## v0.19.1 + p40 — STAGED, not deployed (2026-10-29; +p40 2026-11-02)
+> ## v0.19.4 + p44 — DEPLOYED to the dev runtime (2026-12-02, both platforms); node not yet started on it
+>
+> 2026-12-02: 0047 (BCH light mode finds its lock by address, Fault C), 0048
+> (bid-flow messages for a parked ZEPH/ZANO are kept and replayed; v0.19.4 marks
+> smsg messages read, so they were lost) and 0049 (BCH light mode signs a coin B
+> spend with FORKID in the scriptSig, Fault D) added: forty-five files, `+p44`. The
+> BCH electrum matrix passes; the straddle regtest finished a v0.19.1 swap on p44.
+> The p41 description below is kept as it was.
+>
+> ### v0.19.4 + p41 — STAGED and DEPLOYED to the dev runtime (2026-12-01)
+>
+> `pwnda-grove 0.19.4+p41`, staged on both platforms from copies of the deployed
+> 0.19.1+p40 runtimes with the three wheels that moved swapped in (basicswap
+> 0.19.4, pycryptodome 4.6.0, pyzmq 27.3.0): `.swap-sidecar-work/bump-v0.19.4/runtime`
+> (Windows) and `.swap-sidecar-work/bump-v0.19.4/linux-runtime` (Linux, `cp -a` inside
+> WSL). The series: 0010 retired (upstream `eee69c9c`), 0045 (ZEPH 19 -> 901, a
+> key-derivation shim and a one-shot datadir rewrite) and 0046 (ZANO's
+> `ensureWalletSynced` and `publishBLockTx` 2-tuple) added; forty-two files, `+p41`.
+> **Forced by the network:** v0.19.2 raised `MINPROTO_VERSION_ADAPTOR_SIG` 6 -> 8
+> (`0c7a10da`), so an upgraded upstream node refuses every adaptor-sig offer, bid and
+> accept from a proto-7 node. **Coin ids:** upstream took 19 for ETH (`d2e7a297`), so
+> Grove's ZEPH is now **901**; its keys still derive with 19. ZANO keeps 16.
+> **Datadir migration:** `CURRENT_DB_VERSION` 42 -> 43 (additive EVM tables) and
+> `CURRENT_DB_DATA_VERSION` 10 -> 11 (bidstate 41; every active `XMR_SWAP_FAILED` bid
+> set `in_progress = 1`; `debug` turned off and `basicswap.json` rewritten for a
+> pre-0.19.2 config), then PATCH-45's ZEPH rewrite. Back up the datadir first;
+> rollback is runtime AND datadir together. **The pinned clone WAS moved** to v0.19.4.
+> Deployed by `Swap-EngineRuntime.ps1` (its datadir gate: 12 bids, all terminal),
+> backups `runtime-backup-0.19.1-20261201-171409` and
+> `datadir/pre-0.19.4-migration-20261201-171353`; `check-basicswap-upstream.mjs`
+> then reads `0 BREAK, 0 WARN`. The public release (the Grove<->Grove flag day) is
+> separate and the operator's.
+> Plan and findings: `PwndaWalletVault/wiki/synthesis/grove-v0.19.4-upgrade-plan.md`;
+> record: `log.md` 2026-12-01.
+>
+> ## v0.19.1 + p40 — STAGED 2026-10-29 (+p40 2026-11-02), deployed 2026-12-01; superseded by the above
 >
 > `pwnda-grove 0.19.1+p40` (0044 added 2026-11-02 after the regtest matrices found
 > ZEPH/ZANO lacked `blocks_target`), staged on both platforms from copies of the deployed
@@ -103,8 +138,10 @@ re-fetch deterministically from the pin table below on any machine.
 
 | repo | tag | commit | tag date | local path |
 |---|---|---|---|---|
-| github.com/basicswap/basicswap | **v0.19.1** | `de61f913cbe7c9289dcc735df505daa6f8b19385` | 2026-10-27 | `upstream/basicswap/` |
+| github.com/basicswap/basicswap | **v0.19.4** | `02f02e0d2f7a23b118886f0dca742c25e18e0ba0` | 2026-11-30 | `upstream/basicswap/` |
 | github.com/basicswap/coincurve | **basicswap_v0.4** | `ff375ce4ac551afc99f359da784ffceeda03203f` | 2026-08-13 | `upstream/coincurve/` |
+
+Notes at pin time (v0.19.4, 2026-12-01): moved from `v0.19.1` across v0.19.2 (2026-11-10), v0.19.3 (2026-11-29) and v0.19.4 (2026-11-30), 221 commits. **Protocol:** `MINPROTO_VERSION_ADAPTOR_SIG` 6 -> 8 (`0c7a10da`, key proofs signed over the key itself, `PROTOCOL_VERSION_KEY_PROOFS = 8`) -- the reason for the bump. The floor is checked at swap setup only; mid-swap key-proof sites follow the stored bid's version. **Wire:** additive EVM shapes only (`OfferMessage` field 22, message types 16-18); adaptor-sig messages byte-compatible. **Coin enum:** `ETH = 19`, `STABLE = 20`, `ARC = 21` (`d2e7a297`), `evm_contract_coins`; `# ZANO = 16` still commented. **Datadir migration:** 42 -> 43 / 10 -> 11, see the block above. **Dependencies:** `pycryptodome` 4.0.0 -> 4.6.0 and `pyzmq` 27.2.0 -> 27.3.0; each hash agreed three ways (PyPI digest, `sha256sum`, upstream's own `requirements.txt` hash set); no package added; the EVM modules import at engine import time and their ABI/bytecode data ship in the wheel (checked). **Wrapper:** new `XMR_SWAP_FAILED_NOTHING_TO_RECOVER = 41` (terminal); new endpoints `testevmnode`/`saveevmnodes`/`setevmnode`/`logging` (refused by the allow-list); JSON gzip only on `Accept-Encoding: gzip`, which the supervisor never sends. What upstream changed that reaches Grove: `checkCoinsReady` now calls `ensureWalletSynced()` on every xmr-family coin and `sendXmrBidCoinBLockTx` unpacks `publishBLockTx` as `(txid, vout)` (ZANO had neither -- PATCH-46); `activateBidOrRetry` replaced loadFromDB's inline activation (PATCH-36 moved into it, deliberately not into the retry set); `waitForDaemonRPC` rewritten around `startup_timeout` (PATCH-25 re-ported); fee arithmetic rounded up through `feeForVSize` (PATCH-7 re-ported); and `isTxExistsError` fixed for every connection type, which retired PATCH-10. Series: forty-two files, `+p41`. The `createoffers.py` asset was refreshed to v0.19.4's.
 
 Notes at pin time (v0.19.1, 2026-10-29): moved from `v0.19.0` (255 commits; `origin/master` is the tag, `dev` is two dependabot commits further). **Wire:** `messages_npb.py` byte-identical, protocol floors unchanged, BidStates numbering stable. **Datadir migration:** `CURRENT_DB_VERSION` 40 -> 42 (`CURRENT_DB_DATA_VERSION` stays 10), additive. **Dependencies:** `pycryptodome` 3.23.0 -> 4.0.0 and `python-gnupg` 0.5.6 -> 0.5.7 (both pinned in `fetch-swap-runtime.mjs`, hashes from PyPI and from `sha256sum`, which agreed); coincurve fork unchanged. **Wrapper:** the `/json/network` endpoint was removed with the unfinished p2p listener (`47d07f30`); nothing in pwnda called it. Navcoin retired (`Coins.NAV` commented out). What upstream changed that reaches Grove: electrum data verified against a header chain synced from checkpoints (BCH needed its own -- PATCH-43), the coin-B spend for XMR-family coins tracked through the daemon (`createBLockSpendTx`; ZANO kept on its old path -- PATCH-42), `unlockWallet(encrypt_if_unencrypted=)` (ZANO's override lacked it -- PATCH-42), `getTotalBalance` deleted for `ci.getBalances()`, and fixes that retired PATCH-9, PATCH-29, PATCH-34 and half of PATCH-10. Series: forty files, `+p39`. The `createoffers.py` asset was refreshed to v0.19.1's.
 
@@ -120,7 +157,7 @@ exact tag `upstream/basicswap/requirements.txt:7` pins AND the tag
 
 ```
 git clone https://github.com/basicswap/basicswap upstream/basicswap
-git -C upstream/basicswap checkout v0.19.1
+git -C upstream/basicswap checkout v0.19.4
 git clone https://github.com/basicswap/coincurve upstream/coincurve
 git -C upstream/coincurve checkout basicswap_v0.4
 ```

@@ -38,6 +38,8 @@ as `upstream/patches/assets/`, not inside this text patch.
 
 Rebased 2026-10-06 onto basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38). Two things moved. (1) Upstream deleted CacheManager.getCompatiblePrices and getSymbolFromCoinId in its oracle refactor, so the cache-manager.js hunk went with them. (2) CoinManager entries now carry `priceKey` instead of coingeckoId / cryptocompareId / usesCryptoCompare / usesCoinGecko, and getPriceKey returns `coin.priceKey`. The ZANO and ZEPH entries use the new shape. With the old shape a 3-way merge kept, both coins' price key was undefined, so they shared one price slot and one of them showed the other's price. The diff below is regenerated.
 
+Rebased 2026-12-01 onto basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0), and RENUMBERED: notification-manager.js maps ZEPH as 901 (PATCH-14). Upstream added 'USDT0_STABLE' and 'USDC_ARC' to offers.html's custom_order; ZEPH is inserted into the new list after ZANO. The diff below is regenerated.
+
 diff --git a/basicswap/static/js/modules/api-manager.js b/basicswap/static/js/modules/api-manager.js
 index 7a8983b..f71635b 100644
 --- a/basicswap/static/js/modules/api-manager.js
@@ -52,10 +54,10 @@ index 7a8983b..f71635b 100644
                      const response = await this.makeRequest('/json/coinvolume', 'POST', {}, {
                          coins: coinSymbols.join(','),
 diff --git a/basicswap/static/js/modules/coin-manager.js b/basicswap/static/js/modules/coin-manager.js
-index b466970..1a41161 100644
+index 0032616..ed066be 100644
 --- a/basicswap/static/js/modules/coin-manager.js
 +++ b/basicswap/static/js/modules/coin-manager.js
-@@ -109,6 +109,30 @@ const CoinManager = (function() {
+@@ -138,6 +138,30 @@ const CoinManager = (function() {
              priceKey: 'wownero',
              historicalDays: 30,
              icon: 'Wownero.png'
@@ -87,7 +89,7 @@ index b466970..1a41161 100644
      ];
      const symbolToInfo = {};
 diff --git a/basicswap/static/js/modules/config-manager.js b/basicswap/static/js/modules/config-manager.js
-index 164e8e8..cd5a090 100644
+index 8c5ee0d..1624458 100644
 --- a/basicswap/static/js/modules/config-manager.js
 +++ b/basicswap/static/js/modules/config-manager.js
 @@ -226,6 +226,7 @@ const ConfigManager = (function() {
@@ -99,7 +101,7 @@ index 164e8e8..cd5a090 100644
                  'firo': { usd: null, btc: null }
              };
 diff --git a/basicswap/static/js/modules/notification-manager.js b/basicswap/static/js/modules/notification-manager.js
-index 30c5d10..07d123c 100644
+index 5d113bf..83b2036 100644
 --- a/basicswap/static/js/modules/notification-manager.js
 +++ b/basicswap/static/js/modules/notification-manager.js
 @@ -278,6 +278,8 @@ function ensureToastContainer() {
@@ -107,7 +109,7 @@ index 30c5d10..07d123c 100644
        8: 'PART (Anon)',
        9: 'WOW',
 +      16: 'ZANO', // PWNDA-PATCH-26 (Coins.ZANO)
-+      19: 'ZEPH', // PWNDA-PATCH-26 (Coins.ZEPH)
++      901: 'ZEPH', // PWNDA-PATCH-26 (Coins.ZEPH; 901 since PATCH-14's renumber)
        11: 'PIVX',
        12: 'DASH',
        13: 'FIRO',
@@ -134,10 +136,10 @@ index 8acd2fe..4ea5810 100644
                  coinNames.forEach(coin => {
                      emptyData[coin] = { usd: null, btc: null };
 diff --git a/basicswap/static/js/pages/amm-tables.js b/basicswap/static/js/pages/amm-tables.js
-index 21c2104..091922d 100644
+index aefef14..95faa37 100644
 --- a/basicswap/static/js/pages/amm-tables.js
 +++ b/basicswap/static/js/pages/amm-tables.js
-@@ -572,6 +572,9 @@ const AmmTablesManager = (function() {
+@@ -588,6 +588,9 @@ const AmmTablesManager = (function() {
              'nmc': 'NMC',
              'wownero': 'WOW',
              'wow': 'WOW',
@@ -147,8 +149,8 @@ index 21c2104..091922d 100644
              'dash': 'DASH',
              'pivx': 'PIVX',
              'firo': 'FIRO',
-@@ -586,6 +589,8 @@ const AmmTablesManager = (function() {
-             'XMR': 'XMR',
+@@ -605,6 +608,8 @@ const AmmTablesManager = (function() {
+             'USDC_ARC': 'USDC_ARC',
              'PART': 'PART',
              'WOW': 'WOW',
 +            'ZANO': 'ZANO',
@@ -157,10 +159,10 @@ index 21c2104..091922d 100644
              'DASH': 'DASH',
              'PIVX': 'PIVX'
 diff --git a/basicswap/static/js/pages/bid-page.js b/basicswap/static/js/pages/bid-page.js
-index 1b3a310..e20a85c 100644
+index 39711a3..58e1f52 100644
 --- a/basicswap/static/js/pages/bid-page.js
 +++ b/basicswap/static/js/pages/bid-page.js
-@@ -82,7 +82,7 @@ const BidPage = {
+@@ -83,7 +83,7 @@ const BidPage = {
        return staticTooltip;
      }
  
@@ -184,7 +186,7 @@ index 35d8eb4..1c1ae66 100644
        const container = document.getElementById(id);
        if (container) {
 diff --git a/basicswap/templates/offers.html b/basicswap/templates/offers.html
-index 0e85116..0b54e65 100644
+index ba441ca..db8424d 100644
 --- a/basicswap/templates/offers.html
 +++ b/basicswap/templates/offers.html
 @@ -103,6 +103,7 @@
@@ -195,7 +197,7 @@ index 0e85116..0b54e65 100644
  {% set coin_data = {
      'BTC': {'name': 'Bitcoin', 'symbol': 'BTC', 'image': 'Bitcoin.png', 'show': true},
      'XMR': {'name': 'Monero', 'symbol': 'XMR', 'image': 'Monero.png', 'show': true},
-@@ -117,10 +118,11 @@
+@@ -119,10 +120,11 @@
      'DCR': {'name': 'Decred', 'symbol': 'DCR', 'image': 'Decred.png', 'show': true},
      'NMC': {'name': 'Namecoin', 'symbol': 'NMC', 'image': 'Namecoin.png', 'show': true},
      'ZANO': {'name': 'Zano', 'symbol': 'ZANO', 'image': 'Zano.png', 'show': false},
@@ -203,12 +205,12 @@ index 0e85116..0b54e65 100644
      'WOW': {'name': 'Wownero', 'symbol': 'WOW', 'image': 'Wownero.png', 'show': true}
      }
    %}
--  {% set custom_order = ['BTC', 'ETH', 'XMR', 'PART', 'LTC', 'BCH', 'FIRO', 'PIVX', 'DASH', 'DOGE', 'DCR', 'NMC', 'ZANO', 'WOW'] %}
-+  {% set custom_order = ['BTC', 'ETH', 'XMR', 'PART', 'LTC', 'BCH', 'FIRO', 'PIVX', 'DASH', 'DOGE', 'DCR', 'NMC', 'ZANO', 'ZEPH', 'WOW'] %}
+-  {% set custom_order = ['BTC', 'ETH', 'XMR', 'PART', 'LTC', 'BCH', 'USDT0_STABLE', 'USDC_ARC', 'FIRO', 'PIVX', 'DASH', 'DOGE', 'DCR', 'NMC', 'ZANO', 'WOW'] %}
++  {% set custom_order = ['BTC', 'ETH', 'XMR', 'PART', 'LTC', 'BCH', 'USDT0_STABLE', 'USDC_ARC', 'FIRO', 'PIVX', 'DASH', 'DOGE', 'DCR', 'NMC', 'ZANO', 'ZEPH', 'WOW'] %}
  
    {% if enabled_chart_coins is string %}
      {% if enabled_chart_coins == "" %}
-@@ -148,7 +150,7 @@
+@@ -150,7 +152,7 @@
            <div id="{{ coin_symbol.lower() }}-loader" class="absolute inset-0 flex items-center justify-center bg-coolGray-100 dark:bg-gray-500 z-10 hidden">
             <div class="w-16 h-1 bg-blue-500 rounded-full animate-pulse"></div>
            </div>
@@ -218,7 +220,7 @@ index 0e85116..0b54e65 100644
            <div class="flex items-center text-sm">
             <div class="w-auto">
 diff --git a/basicswap/templates/settings.html b/basicswap/templates/settings.html
-index dd7e2d8..6fe584d 100644
+index 7ea96a4..190cbd7 100644
 --- a/basicswap/templates/settings.html
 +++ b/basicswap/templates/settings.html
 @@ -146,7 +146,8 @@
@@ -231,7 +233,7 @@ index dd7e2d8..6fe584d 100644
              <div class="relative">
               <select class="hover:border-blue-500 bg-gray-50 text-gray-900 appearance-none dark:bg-gray-700 dark:text-white border border-gray-300 dark:border-gray-600 dark:placeholder-gray-400 text-sm rounded-lg outline-none focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 focus:ring-1 focus:outline-none" name="managedaemon_{{ c.name }}">
                <option value="true" {% if c.manage_daemon==true %} selected{% endif %}>True</option>
-@@ -329,7 +330,8 @@
+@@ -336,7 +337,8 @@
          {% endif %}
  
          {# PWNDA-PATCH-20: zephyr added -- CryptoNote RPC configuration block. #}
@@ -241,7 +243,7 @@ index dd7e2d8..6fe584d 100644
          <div class="mb-6">
           <h4 class="text-sm font-medium text-gray-900 dark:text-white mb-4">
            RPC Configuration
-@@ -408,7 +410,8 @@
+@@ -415,7 +417,8 @@
  
             {# PWNDA-PATCH-20: zephyr added -- renders fee_priority_zephyr, which the
                POST handler requires. #}
@@ -252,10 +254,10 @@ index dd7e2d8..6fe584d 100644
              <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Transaction Fee Priority</label>
              <div class="relative">
 diff --git a/basicswap/ui/page_settings.py b/basicswap/ui/page_settings.py
-index 07bd2f0..5032872 100644
+index fe7c278..f2228cb 100644
 --- a/basicswap/ui/page_settings.py
 +++ b/basicswap/ui/page_settings.py
-@@ -284,7 +284,8 @@ def page_settings(self, url_split, post_string):
+@@ -336,7 +336,8 @@ def page_settings(self, url_split, post_string):
                      data = {"lookups": get_data_entry(form_data, "lookups_" + name)}
                      # PWNDA-PATCH-14: zephyr takes the same settings-form
                      # fields as monero/wownero (fee_priority, managedaemon_*).
@@ -265,7 +267,7 @@ index 07bd2f0..5032872 100644
                          data["fee_priority"] = int(
                              get_data_entry(form_data, "fee_priority_" + name)
                          )
-@@ -480,7 +481,8 @@ def page_settings(self, url_split, post_string):
+@@ -576,7 +577,8 @@ def page_settings(self, url_split, post_string):
          )
          # PWNDA-PATCH-14: same tuple as the form-apply handler above --
          # renders the fee_priority / rpchost / rpcport fields for zephyr too.

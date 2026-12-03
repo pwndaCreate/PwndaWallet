@@ -9161,6 +9161,18 @@ pub fn ensure_console_session_timeout(datadir: &Path) -> Result<bool, String> {
 pub const PARTICL_STARTUP_TRIES: u64 = 8;
 pub const PARTICL_STARTUP_DELAY_SECS: u64 = 5;
 
+/// The same budget in upstream's current key (W4, the v0.19.4 bump).
+///
+/// v0.19.2 (`4d240fc8`) replaced the growing `tries × delay` wait with a single
+/// `startup_timeout`, polled once a second, and still honours the deprecated
+/// pair by converting it with the same `tries(1+tries)/2 × delay` formula
+/// (`BasicSwap.getStartupTimeout`). Both are written: the timeout so a future
+/// upstream that drops the old keys keeps Grove's budget, the pair so an older
+/// engine (a rollback) still reads one. `getStartupTimeout` prefers the timeout
+/// when both are present, and they agree by construction.
+pub const PARTICL_STARTUP_TIMEOUT_SECS: u64 =
+    PARTICL_STARTUP_TRIES * (1 + PARTICL_STARTUP_TRIES) / 2 * PARTICL_STARTUP_DELAY_SECS;
+
 /// Pure half of [`ensure_particl_startup_budget`]: the rewritten config and
 /// whether anything changed. A config with no `particl` block is left alone.
 pub fn ensure_particl_startup_budget_in_config(
@@ -9178,6 +9190,7 @@ pub fn ensure_particl_startup_budget_in_config(
     let want = [
         ("startup_tries", serde_json::Value::from(PARTICL_STARTUP_TRIES)),
         ("startup_delay", serde_json::Value::from(PARTICL_STARTUP_DELAY_SECS)),
+        ("startup_timeout", serde_json::Value::from(PARTICL_STARTUP_TIMEOUT_SECS)),
     ];
     if want.iter().all(|(k, val)| cc.get(*k) == Some(val)) {
         return Ok((config_json.to_string(), false));
@@ -9497,6 +9510,10 @@ pub fn host_wallet_coin_daemon(coin: &str) -> Option<(String, u16)> {
 /// (≈18 s) is generous.
 pub const HOST_WALLET_STARTUP_TRIES: u64 = 3;
 pub const HOST_WALLET_STARTUP_DELAY_SECS: u64 = 3;
+/// The same budget in upstream's `startup_timeout` key; see
+/// [`PARTICL_STARTUP_TIMEOUT_SECS`] for why both forms are written.
+pub const HOST_WALLET_STARTUP_TIMEOUT_SECS: u64 =
+    HOST_WALLET_STARTUP_TRIES * (1 + HOST_WALLET_STARTUP_TRIES) / 2 * HOST_WALLET_STARTUP_DELAY_SECS;
 
 /// Park or run one host-wallet coin for this session, in `basicswap.json`.
 ///
@@ -9538,6 +9555,7 @@ pub fn apply_host_wallet_coin_policy(
         ),
         ("startup_tries", serde_json::Value::from(HOST_WALLET_STARTUP_TRIES)),
         ("startup_delay", serde_json::Value::from(HOST_WALLET_STARTUP_DELAY_SECS)),
+        ("startup_timeout", serde_json::Value::from(HOST_WALLET_STARTUP_TIMEOUT_SECS)),
     ];
     if let Some((host, port)) = host_wallet_coin_daemon(coin) {
         want.push(("rpchost", serde_json::Value::String(host)));
@@ -14616,6 +14634,11 @@ Please restart with -reindex or -reindex-chainstate to recover.
         let engine_wait_ms =
             PARTICL_STARTUP_TRIES * (1 + PARTICL_STARTUP_TRIES) / 2 * PARTICL_STARTUP_DELAY_SECS * 1000;
         assert_eq!(engine_wait_ms, READY_BUDGET_MS, "upstream's wait is tries(1+tries)/2 × delay");
+        assert_eq!(
+            PARTICL_STARTUP_TIMEOUT_SECS * 1000,
+            READY_BUDGET_MS,
+            "upstream's startup_timeout must carry the same budget as the deprecated pair"
+        );
 
         let (out, changed) = ensure_particl_startup_budget_in_config(
             r#"{"chainclients": {"particl": {"rpcport": 19792}}}"#,
@@ -14625,6 +14648,7 @@ Please restart with -reindex or -reindex-chainstate to recover.
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["chainclients"]["particl"]["startup_tries"], PARTICL_STARTUP_TRIES);
         assert_eq!(v["chainclients"]["particl"]["startup_delay"], PARTICL_STARTUP_DELAY_SECS);
+        assert_eq!(v["chainclients"]["particl"]["startup_timeout"], PARTICL_STARTUP_TIMEOUT_SECS);
         assert_eq!(v["chainclients"]["particl"]["rpcport"], 19792, "other keys untouched");
         // Idempotent on the second start.
         let (same, changed) = ensure_particl_startup_budget_in_config(&out).unwrap();
@@ -15703,6 +15727,7 @@ Please restart with -reindex or -reindex-chainstate to recover.
         assert_eq!(z["rpcport"], 10500);
         assert_eq!(z["startup_tries"], HOST_WALLET_STARTUP_TRIES);
         assert_eq!(z["startup_delay"], HOST_WALLET_STARTUP_DELAY_SECS);
+        assert_eq!(z["startup_timeout"], 18, "3 tries at 3 s, as upstream converts the pair");
         assert_eq!(z["manage_daemon"], false);
         assert_eq!(z["manage_wallet_daemon"], false);
         // Untouched keys survive; particl is not this function's business.
@@ -16164,6 +16189,32 @@ Please restart with -reindex or -reindex-chainstate to recover.
             "adopted.push must sit inside the mismatch match's None \
              (success) arm, never before or outside it:\n{body}"
         );
+    }
+
+    /// v0.19.4 (W6, grove-v0.19.4-upgrade-plan). Upstream added four JSON
+    /// endpoints in the v0.19.2-v0.19.4 gap: `testevmnode` (makes the node
+    /// fetch a caller-chosen RPC URL), `saveevmnodes` / `setevmnode` (rewrite
+    /// node settings) and `logging` (POST rewrites the log categories). None
+    /// is something the wallet calls, and the first three are egress or
+    /// config writes. The allow-list is allow-list-FIRST, so it should refuse
+    /// them without a word added; this pins it, by `check_endpoint` alone (so
+    /// the denylist cannot be the thing doing the work) and through
+    /// `allow_api_path`, on both verbs.
+    #[test]
+    fn v0194_endpoints_are_refused_by_the_allow_list() {
+        for name in ["testevmnode", "saveevmnodes", "setevmnode", "logging"] {
+            let segs = vec![name.to_string()];
+            for m in [ApiMethod::Get, ApiMethod::Post] {
+                assert!(
+                    check_endpoint(&segs, m).is_err(),
+                    "check_endpoint must refuse upstream's new `{name}` ({m:?})"
+                );
+                assert!(
+                    allow_api_path(&format!("/json/{name}"), m).is_err(),
+                    "allow_api_path must refuse `/json/{name}` ({m:?})"
+                );
+            }
+        }
     }
 
     /// The push endpoint takes a private key. It must be Rust-only in both

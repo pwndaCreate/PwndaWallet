@@ -447,6 +447,14 @@ async function main() {
     } catch (e) {
       skip(`git fetch --tags failed (${String(e).slice(0, 120)}) — comparing against tags fetched previously`);
     }
+    // Probe 4b also reads upstream's dev branch: ETH = 19 sat there from
+    // 2026-11-19 (d2e7a297) until v0.19.2 shipped it, ten days a tag-only
+    // probe could not see.
+    try {
+      await git(["fetch", "origin", "dev:refs/remotes/origin/dev", "--quiet"]);
+    } catch (e) {
+      skip(`git fetch origin dev failed (${String(e).slice(0, 120)}) — probe 4b reads the dev branch fetched previously, if any`);
+    }
   }
   const tags = (await git(["tag", "--sort=-v:refname"]))
     .split(/\r?\n/)
@@ -491,19 +499,25 @@ async function main() {
       "Re-check coin tables: types.ts (display-name->ticker, decimals) and WALLET_SIDECAR_COINS / COIN_TICKERS in swap_sidecar.rs.");
 
   // -- 4b. GROVE-RESERVED COIN IDS. Two of our own patches claim `Coins`
-  //        enum values upstream does not (fully) use on its own:
-  //        0016-zano-registration.patch uncomments upstream's own
-  //        placeholder `# ZANO = 16`; 0014-zephyr-registration.patch adds
-  //        `ZEPH = 19`, an id upstream has never defined at all (its highest
-  //        real member at the pin is `DOGE = 18`). Coin ids ride the wire
-  //        raw (see 3's SMSG note above) — if upstream ever assigns either
-  //        id to a DIFFERENT coin, a Grove node offering "ZANO"/"ZEPH" at
-  //        that id becomes indistinguishable, to a vanilla peer, from
-  //        whatever coin THAT peer thinks the id names. This probe reads the
-  //        Coins class AT `latest` (== the pin itself when already in sync,
-  //        so it doubles as a standing self-check of the current pin, not
-  //        only a forward-drift check) and confirms each id is either still
-  //        unclaimed by upstream or already assigned to Grove's own coin.
+  //        enum values: 0016-zano-registration.patch uncomments upstream's
+  //        own placeholder `# ZANO = 16`; 0014-zephyr-registration.patch adds
+  //        `ZEPH = 901`, in a Grove band (900-999) upstream has never used.
+  //        ZEPH was 19 until upstream gave 19 to ETH in v0.19.2 (d2e7a297);
+  //        PATCH-45 keeps its keys deriving with 19 and rewrote stored rows.
+  //        Coin ids ride the wire raw (see 3's SMSG note above) — if upstream
+  //        ever assigns one of these ids to a DIFFERENT coin, a Grove node
+  //        offering "ZANO"/"ZEPH" at that id becomes indistinguishable, to a
+  //        vanilla peer, from whatever coin THAT peer thinks the id names.
+  //
+  //        Read at `latest` (== the pin itself when in sync, so it doubles as
+  //        a standing self-check) AND at upstream's dev branch, which is where
+  //        a new id shows up first. Two more things fire here:
+  //          - any upstream id >= 100 (WARN), or inside Grove's band (BREAK);
+  //          - upstream UNCOMMENTING `ZANO = 16`, or shipping interface/zano/.
+  //            That is the same coin at the same id, so it interoperates with
+  //            Grove's ZANO on the wire from the day it ships. Decision D2
+  //            (grove-v0.19.4-upgrade-plan): answer it with a
+  //            cross-implementation ZANO regtest, not a renumber.
   const coinsEnumAt = async (tag) => {
     const src = await showAt(tag, "basicswap/chainparams.py");
     const i = src.indexOf("class Coins");
@@ -511,7 +525,7 @@ async function main() {
     const cls = src.slice(i);
     const out = new Map(); // id -> { name, active }
     for (const line of cls.split(/\r?\n/).slice(1)) {
-      const m = line.match(/^(\s+)(#\s*)?([A-Z][A-Z0-9_]*)\s*=\s*(\d+)\s*$/);
+      const m = line.match(/^(\s+)(#\s*)?([A-Z][A-Z0-9_]*)\s*=\s*(\d+)\s*(#.*)?$/);
       if (m) {
         const [, , commented, name, id] = m;
         out.set(Number(id), { name, active: !commented });
@@ -524,26 +538,79 @@ async function main() {
   };
   const GROVE_RESERVED_IDS = [
     { id: 16, groveName: "ZANO", patch: "0016-zano-registration.patch" },
-    { id: 19, groveName: "ZEPH", patch: "0014-zephyr-registration.patch" },
+    { id: 901, groveName: "ZEPH", patch: "0014-zephyr-registration.patch" },
   ];
-  try {
-    const coinsNow = await coinsEnumAt(latest);
-    for (const { id, groveName, patch } of GROVE_RESERVED_IDS) {
-      const entry = coinsNow.get(id);
-      if (!entry) {
-        ok(`Coins id ${id} unclaimed by upstream at ${latest} — Grove's ${groveName}=${id} (${patch}) is safe`);
-      } else if (entry.name === groveName) {
-        ok(`Coins id ${id} at ${latest}: ${entry.active ? "active" : "reserved (commented)"} as ${entry.name} — matches Grove's own ${groveName}=${id} (${patch})`);
-      } else {
-        broke(
-          `Coins id ${id} is ${entry.active ? "ACTIVELY" : "provisionally"} claimed by upstream's ${entry.name} at ${latest} — collides with Grove's own ${groveName}=${id} (${patch}); a vanilla peer on ${latest} reads a Grove ${groveName} offer as ${entry.name}`,
-          "engine",
-          `Renumber Grove's ${groveName} to a free id across ${patch} and every wrapper mirror (chainparams.py's dependents, WALLET_SIDECAR_COINS/COIN_TICKERS in swap_sidecar.rs, the TS coin tables), or confirm ${entry.name} is a placeholder upstream can still move.`,
-        );
-      }
+  const GROVE_BAND = { lo: 900, hi: 999 };
+  const refExists = async (ref) => {
+    try {
+      await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+      return true;
+    } catch {
+      return false;
     }
-  } catch (e) {
-    skip(`could not verify Grove-reserved Coins ids (16=ZANO via ${GROVE_RESERVED_IDS[0].patch}, 19=ZEPH via ${GROVE_RESERVED_IDS[1].patch}) at ${latest}: ${String(e).slice(0, 160)}`);
+  };
+  const probeRefs = [{ ref: latest, label: latest, released: true }];
+  if (await refExists("origin/dev")) probeRefs.push({ ref: "origin/dev", label: "upstream dev (unreleased)", released: false });
+  else skip(`no origin/dev ref in the pinned clone — probe 4b read ${latest} only`);
+  for (const { ref, label, released } of probeRefs) {
+    // A collision on a released tag is a BREAK; on dev it is the early warning.
+    const collide = released ? broke : warn;
+    try {
+      const coinsAt = await coinsEnumAt(ref);
+      for (const { id, groveName, patch } of GROVE_RESERVED_IDS) {
+        const entry = coinsAt.get(id);
+        if (!entry) {
+          ok(`Coins id ${id} unclaimed by upstream at ${label} — Grove's ${groveName}=${id} (${patch}) is safe`);
+        } else if (entry.name === groveName && !entry.active) {
+          ok(`Coins id ${id} at ${label}: reserved (commented) as ${entry.name} — matches Grove's own ${groveName}=${id} (${patch})`);
+        } else if (entry.name === groveName) {
+          warn(
+            `upstream ACTIVATED ${entry.name} = ${id} at ${label} — the same coin at the same id as Grove's (${patch}), so it interoperates with Grove's ${groveName} on the wire from the day it ships`,
+            "engine",
+            `Run a cross-implementation ${groveName} regtest (shared lock-address derivation, B-lock shape, key proofs) before trusting it; decision D2 in grove-v0.19.4-upgrade-plan. Do not renumber by reflex.`,
+          );
+        } else {
+          collide(
+            `Coins id ${id} is ${entry.active ? "ACTIVELY" : "provisionally"} claimed by upstream's ${entry.name} at ${label} — collides with Grove's own ${groveName}=${id} (${patch}); a vanilla peer reads a Grove ${groveName} offer as ${entry.name}`,
+            "engine",
+            `Renumber Grove's ${groveName} to a free id in ${GROVE_BAND.lo}-${GROVE_BAND.hi} across ${patch}, extend PATCH-45's derivation map and DB rewrite so its keys and rows survive, and every wrapper mirror; or confirm ${entry.name} is a placeholder upstream can still move.`,
+          );
+        }
+      }
+      for (const [id, entry] of coinsAt) {
+        if (id < 100) continue;
+        if (id >= GROVE_BAND.lo && id <= GROVE_BAND.hi) {
+          collide(
+            `upstream defines ${entry.name} = ${id} at ${label}, inside Grove's own band ${GROVE_BAND.lo}-${GROVE_BAND.hi}`,
+            "engine",
+            `Pick Grove's ids around it, or move the band; a Grove coin at ${id} would be read as ${entry.name} by a vanilla peer.`,
+          );
+        } else {
+          warn(
+            `upstream defines ${entry.name} = ${id} at ${label} — an id >= 100; Grove's band is ${GROVE_BAND.lo}-${GROVE_BAND.hi}`,
+            "engine",
+            `Check upstream is not walking toward ${GROVE_BAND.lo}; nothing to change while it stays below.`,
+          );
+        }
+      }
+      let zanoDir = "";
+      try {
+        zanoDir = (await git(["ls-tree", "-d", "--name-only", ref, "basicswap/interface/zano"])).trim();
+      } catch {
+        zanoDir = "";
+      }
+      if (zanoDir !== "") {
+        warn(
+          `upstream ships basicswap/interface/zano/ at ${label} — its own ZANO implementation, which would collide with PATCH-15's files and interoperate with Grove's ZANO on the wire`,
+          "engine",
+          "Cross-implementation ZANO regtest first (decision D2); then decide whether 0015 retires in favour of upstream's module.",
+        );
+      } else {
+        ok(`no upstream interface/zano/ at ${label}`);
+      }
+    } catch (e) {
+      skip(`could not verify Grove-reserved Coins ids (16=ZANO via ${GROVE_RESERVED_IDS[0].patch}, 901=ZEPH via ${GROVE_RESERVED_IDS[1].patch}) at ${label}: ${String(e).slice(0, 160)}`);
+    }
   }
 
   // -- 5. Protocol floors. The network enforces these against our node; a

@@ -44,7 +44,7 @@ The duplicate-process check in page_amm.py runs `ps aux`, which does not
 exist on Windows; the exception is caught and the check returns no processes,
 so only duplicate detection is lost there. Not patched.
 
-Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385), after PATCH-37.
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0), after PATCH-37.
 Marker: PWNDA-PATCH-38
 
 diff --git a/basicswap/static/js/pages/offer-new-page.js b/basicswap/static/js/pages/offer-new-page.js

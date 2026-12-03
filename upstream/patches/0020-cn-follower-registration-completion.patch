@@ -84,11 +84,13 @@ Applies on top of PATCH-19.
 
 Rebased 2026-10-06 onto basicswap v0.19.0 (277b46b0278f1cc76199f7e847988647a1b36e38): upstream split prepareCore into prepareCore(coin, settings, extra_opts), prepareRelease(prepare_module, bin_dir, extra_opts) and tryPrepareRelease(prepare_module, signing_key_name, bin_dir, extra_opts) (d1853b02). The no-signer branch now lives in prepareRelease and calls tryPrepareRelease(prepare_module, None, bin_dir, ...). A 3-way merge had put the old body there word for word; pyflakes reported it as `undefined name` for coin, version_tag, tryPrepareCore, version_data, settings and data_dir, and it would have raised NameError the first time zephyr or zano prepared a core. The diff below is regenerated.
 
+Rebased 2026-12-01 onto basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0), and RENUMBERED: every ZEPH entry in this patch's wallet.html gates is now '901' (PATCH-14). Left at '19', an ETH wallet page would render the CryptoNote fee button and ZEPH would fall through to show_utxo_groups, the AttributeError page this patch exists to prevent. Upstream renamed the fee button's `w.ticker` to `w.symbol`; kept. scripts/swap/verify-paired-coin-sites.py reads the ids from chainparams and is the tripwire. The diff below is regenerated.
+
 diff --git a/basicswap/bin/prepare.py b/basicswap/bin/prepare.py
-index 233df9b..249ccd9 100644
+index ef4be27..0e4a10a 100644
 --- a/basicswap/bin/prepare.py
 +++ b/basicswap/bin/prepare.py
-@@ -531,6 +531,24 @@ def prepareRelease(prepare_module, bin_dir, extra_opts={}):
+@@ -571,6 +571,24 @@ def prepareRelease(prepare_module, bin_dir, extra_opts={}):
      version = prepare_module.version + prepare_module.version_tag
      signers = prepare_module.signers.keys()
  
@@ -113,7 +115,7 @@ index 233df9b..249ccd9 100644
      passed: bool = False
      for signer in signers:
          try:
-@@ -656,7 +674,27 @@ def modify_tor_config(
+@@ -711,7 +729,27 @@ def modify_tor_config(
      coin_settings = settings["chainclients"][coin]
      data_dir = coin_settings["datadir"]
  
@@ -142,7 +144,7 @@ index 233df9b..249ccd9 100644
          core_conf_name: str = coin_settings.get("config_filename", coin + "d.conf")
          core_conf_path = os.path.join(data_dir, core_conf_name)
          if not os.path.exists(core_conf_path):
-@@ -680,7 +718,8 @@ def modify_tor_config(
+@@ -735,7 +773,8 @@ def modify_tor_config(
                  # Disable tor first
                  for line in fp_in:
                      skip_line: bool = False
@@ -152,7 +154,7 @@ index 233df9b..249ccd9 100644
                          for opt_line in monerod_proxy_config:
                              setting: str = opt_line[0 : opt_line.find("=") + 1]
                              if line.startswith(setting):
-@@ -689,7 +728,8 @@ def modify_tor_config(
+@@ -744,7 +783,8 @@ def modify_tor_config(
                      if not skip_line:
                          fp.write(line)
              if enable:
@@ -163,10 +165,10 @@ index 233df9b..249ccd9 100644
                          fp.write(opt_line + "\n")
  
 diff --git a/basicswap/bin/run.py b/basicswap/bin/run.py
-index f5ba5ab..6fdcf18 100644
+index 6b9854a..6151282 100644
 --- a/basicswap/bin/run.py
 +++ b/basicswap/bin/run.py
-@@ -502,6 +502,30 @@ def runClient(
+@@ -525,6 +525,30 @@ def runClient(
  
                  continue  # /monero
  
@@ -320,7 +322,7 @@ index ac81ad8..d0f8dec 100644
          # Note: Returned bytes are in big endian order (same convention xmr.py uses).
          return i2b(9 + secrets.randbelow(ed25519_l - 9))
 diff --git a/basicswap/templates/settings.html b/basicswap/templates/settings.html
-index a883785..dd7e2d8 100644
+index 0b79b2d..7ea96a4 100644
 --- a/basicswap/templates/settings.html
 +++ b/basicswap/templates/settings.html
 @@ -142,7 +142,11 @@
@@ -336,7 +338,7 @@ index a883785..dd7e2d8 100644
              <div class="relative">
               <select class="hover:border-blue-500 bg-gray-50 text-gray-900 appearance-none dark:bg-gray-700 dark:text-white border border-gray-300 dark:border-gray-600 dark:placeholder-gray-400 text-sm rounded-lg outline-none focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 focus:ring-1 focus:outline-none" name="managedaemon_{{ c.name }}">
                <option value="true" {% if c.manage_daemon==true %} selected{% endif %}>True</option>
-@@ -324,7 +328,8 @@
+@@ -331,7 +335,8 @@
          {% endif %}
          {% endif %}
  
@@ -346,7 +348,7 @@ index a883785..dd7e2d8 100644
          <div class="mb-6">
           <h4 class="text-sm font-medium text-gray-900 dark:text-white mb-4">
            RPC Configuration
-@@ -401,7 +406,9 @@
+@@ -408,7 +413,9 @@
             </div>
             {% endif %}
  
@@ -358,7 +360,7 @@ index a883785..dd7e2d8 100644
              <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Transaction Fee Priority</label>
              <div class="relative">
 diff --git a/basicswap/templates/wallet.html b/basicswap/templates/wallet.html
-index 4eb5e69..fb37357 100644
+index ddd8be1..ae385eb 100644
 --- a/basicswap/templates/wallet.html
 +++ b/basicswap/templates/wallet.html
 @@ -408,8 +408,15 @@
@@ -367,19 +369,19 @@ index 4eb5e69..fb37357 100644
                                <div class="qrcode-border flex">
 -                               {% if w.cid in '6, 9' %}
 -                               {# XMR | WOW #}
-+                               {# PWNDA-PATCH-20: substring -> membership. ZEPH (19) added:
++                               {# PWNDA-PATCH-20: substring -> membership. ZEPH (901) added:
 +                                  it is a Monero fork with the same main/sub address
 +                                  model, so it has a main_address to render. ZANO (16)
 +                                  deliberately NOT added — its address model is its own
 +                                  and nothing here has verified what w.main_address
 +                                  holds for it. Shape fixed for both; membership only
 +                                  where it is established. #}
-+                               {% if w.cid|string in ['6', '9', '19'] %}
++                               {% if w.cid|string in ['6', '9', '901'] %}
 +                               {# XMR | WOW | ZEPH #}
                                    <div id="qrcode-monero-main" class="qrcode" data-qrcode data-address="{{ w.main_address }}"></div>
                                  </div>
                                </div>
-@@ -435,7 +442,15 @@
+@@ -444,7 +451,15 @@
                            </div>
                          </div>
                        </div>
@@ -396,47 +398,47 @@ index 4eb5e69..fb37357 100644
                       {# PART | LTC | XMR | WOW | FIRO #}
                        <div class="w-full md:w-1/2 p-3 flex justify-center items-center">
                          <div class="h-full">
-@@ -443,8 +458,9 @@
+@@ -452,8 +467,9 @@
                              <div class="w-full p-3">
                                <div class="mb-2 qrcode-container flex h-60 justify-center items-center">
                                  <div class="qrcode-border flex">
 -                               {% if w.cid in '6, 9' %}
 -                               {# XMR | WOW #}
 +                               {# PWNDA-PATCH-20: see the main-address gate above. #}
-+                               {% if w.cid|string in ['6', '9', '19'] %}
++                               {% if w.cid|string in ['6', '9', '901'] %}
 +                               {# XMR | WOW | ZEPH #}
                                    <div id="qrcode-monero-sub" class="qrcode" data-qrcode data-address="{{ w.deposit_address }}"> </div>
                                  </div>
                                </div>
-@@ -691,7 +707,13 @@
+@@ -700,7 +716,13 @@
             </td>
            </tr>
            <tr class="opacity-100 text-gray-500 dark:text-gray-100">
 -           {% if w.cid in '6, 9' %} {# XMR | WOW #}
 +           {# PWNDA-PATCH-20: was `w.cid in '6, 9'`, a SUBSTRING test on a string --
-+              so "6" and "9" matched but "16" (ZANO) and "19" (ZEPH) did not, and both
++              so "6" and "9" matched but "16" (ZANO) and "901" (ZEPH) did not, and both
 +              fell to the Subtract Fee branch, which the CryptoNote withdraw path in
 +              page_wallet.py ignores entirely. A Zephyr or Zano wallet could not be
 +              emptied from the UI, and the checkbox it showed instead did nothing.
 +              Membership over an explicit list, not a substring. #}
-+           {% if w.cid|string in ['6', '9', '16', '19'] %} {# XMR | WOW | ZANO | ZEPH #}
++           {% if w.cid|string in ['6', '9', '16', '901'] %} {# XMR | WOW | ZANO | ZEPH #}
             <td class="hidden py-3 px-6 bold">Sweep All:</td>
             <td class="hidden py-3 px-6">
                <input class="hover:border-blue-500 w-5 h-5 form-check-input text-blue-600 bg-gray-50 border-gray-300 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 focus:ring-1 dark:bg-gray-500 dark:border-gray-400" type="checkbox" id="sweepall" name="sweepall_{{ w.cid }}" {% if w.wd_sweepall==true %} checked="checked"{% endif %}>
-@@ -794,8 +816,14 @@
+@@ -803,8 +825,14 @@
                <div class="py-6 bg-coolGray-100 border-t border-gray-100 dark:border-gray-400 dark:bg-gray-500 rounded-bl-xl rounded-br-xl">
                  <div class="px-6">
                    <div class="flex flex-wrap justify-end">
 -                    {% if w.cid in '6, 9' %}
 -                    {# XMR | WOW #}
 +                    {# PWNDA-PATCH-20: same substring bug as the Sweep All gate above.
-+                       ZANO (16) and ZEPH (19) fell through to the show_utxo_groups
++                       ZANO (16) and ZEPH (901) fell through to the show_utxo_groups
 +                       branch, whose handler calls ci.getUnspentsByAddr() -- absent on
 +                       every CryptoNote interface -- raising AttributeError and
 +                       rendering a full-page "BasicSwap Error" instead of the wallet.
 +                       page_wallet.py's estfee handler already supports these coins. #}
-+                    {% if w.cid|string in ['6', '9', '16', '19'] %}
++                    {% if w.cid|string in ['6', '9', '16', '901'] %}
 +                    {# XMR | WOW | ZANO | ZEPH #}
-                     <div class="w-full md:w-auto p-1.5 mx-1"> <button type="submit" class="flex flex-wrap justify-center w-full px-4 py-2.5 bg-blue-500 hover:bg-blue-600 font-medium text-lg lg:text-sm text-white border border-blue-500 rounded-md shadow-button focus:ring-0 focus:outline-none" name="estfee_{{ w.cid }}" value="Estimate Fee">Estimate {{ w.ticker }} Fee </button> </div>
+                     <div class="w-full md:w-auto p-1.5 mx-1"> <button type="submit" class="flex flex-wrap justify-center w-full px-4 py-2.5 bg-blue-500 hover:bg-blue-600 font-medium text-lg lg:text-sm text-white border border-blue-500 rounded-md shadow-button focus:ring-0 focus:outline-none" name="estfee_{{ w.cid }}" value="Estimate Fee">Estimate {{ w.symbol }} Fee </button> </div>
                      {# / XMR | WOW #}
                      {% elif w.show_utxo_groups %}

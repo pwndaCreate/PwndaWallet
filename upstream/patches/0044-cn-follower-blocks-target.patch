@@ -31,7 +31,7 @@ declared by ZEPH and ZANO too. It fails on v0.19.1 + PATCH-1..43
 (missing: ['blocks_target'] for both) and passes with this patch. Then the
 ZEPH and ZANO regtest matrices.
 
-Applies to: basicswap v0.19.1 (de61f913cbe7c9289dcc735df505daa6f8b19385), after PATCH-43.
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0), after PATCH-43.
 Marker: PWNDA-PATCH-44
 ---
 diff --git a/basicswap/interface/zano/chainparams.py b/basicswap/interface/zano/chainparams.py

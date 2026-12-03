@@ -1,0 +1,192 @@
+Grove PATCH-48: keep bid-flow messages that arrive while their coin is parked
+
+Written 2026-12-02 for the v0.19.4 bump. Found by tracing what happens to a
+message for a coin that is inactive this session, after the plan's review of
+upstream 7a3f8b81 ("smsg: set messages read").
+
+ROOT CAUSE
+
+A Grove node parks ZEPH and ZANO for a whole session when the vault is
+locked at its start (PATCH-36): the coin is connection_type "none" and has
+no interface until the supervisor restarts the node. A message for a parked
+coin raises InactiveCoin inside processMsg, whose handler logs
+
+    Ignoring message involving inactive coin ZEPH, type XMR_BID_ACCEPT_LF.
+
+and drops it. Up to v0.19.3 that was harmless by accident: processZmqSmsg
+fetched each message with an option the smsg RPC does not have
+(`updatestatus`), so nothing was marked read, and the next start's
+unread-inbox scan replayed it. v0.19.4 passes `setread`, so the message is
+read on receipt and the drop is permanent. An accept, a lock-tx signature
+or a lock release that lands during a locked session never reaches the
+swap, which waits until it expires.
+
+THE FIX
+
+processMsg's InactiveCoin handler now parks a bid-flow message in a
+Grove-owned kv_string row (pwnda_parked_msg:<msgid>, holding the message,
+its coin and when it was parked) instead of dropping it. start() replays
+the parked messages right after its unread-inbox scan, and unlockWallets
+replays them after loadFromDB for a node that started locked. A message
+whose coin is still parked is parked again, keeping the time it was first
+parked; one older than three days is dropped (no bid outlives that).
+
+Parked: BID, BID_ACCEPT, XMR_BID_FL, XMR_BID_ACCEPT_LF, XMR_BID_TXN_SIGS_FL,
+XMR_BID_LOCK_SPEND_TX_LF, XMR_BID_SPLIT, XMR_BID_LOCK_RELEASE_LF,
+ADS_BID_LF, ADS_BID_ACCEPT_FL. Not parked: offers and revokes, which are
+rebroadcast; keeping every network offer for a parked coin would grow
+without bound. Not parked: EVM messages, whose coins Grove never parks.
+
+Why not revert to leaving messages unread: upstream's change is right for
+every other message, and an unread message is replayed on every start
+whether or not its coin is back. Why not re-process on the unpark restart
+only: a node that starts locked and is unlocked in place never restarts.
+
+Verification: scripts/swap/verify-parked-messages.py runs the engine's own
+processMsg on upstream's own database (create_db) with ZEPH parked. Without
+this patch the accept is dropped and eight checks fail. Live:
+scripts/swap/tests/zeph_matrix.py test_21_accept_while_coin_parked parks
+the bidder's ZEPH while the offerer accepts, unparks it, replays as start()
+does, and requires the swap to complete.
+
+Applies to: basicswap v0.19.4 (02f02e0d2f7a23b118886f0dca742c25e18e0ba0), after PATCH-47.
+Marker: PWNDA-PATCH-48
+---
+---
+diff --git a/basicswap/basicswap.py b/basicswap/basicswap.py
+index 37aae96..9c582e4 100644
+--- a/basicswap/basicswap.py
++++ b/basicswap/basicswap.py
+@@ -1856,6 +1856,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
+             if len(inbox_messages) < self._smsg_rpc_bulk_limit:
+                 break
+         self.log.info(f"Scanned {nm} unread messages.")
++        if self.isSystemUnlocked() is not False:
++            self.pwndaReplayParkedMessages()  # PWNDA-PATCH-48
+ 
+         autostart_setting = self.settings.get("amm_autostart", False)
+         self.log.info(f"Checking AMM autostart setting: {autostart_setting}")
+@@ -2370,6 +2372,8 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
+                 self._is_locked = False
+ 
+             self.loadFromDB()
++            if coin is None or coin == Coins.PART:
++                self.pwndaReplayParkedMessages()  # PWNDA-PATCH-48
+ 
+             self._initializeElectrumWallets()
+ 
+@@ -16899,6 +16903,106 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
+             self.log.info(f"Sent BID {self.log.id(bid_id)}")
+             self.saveBidInSession(bid_id, bid, cursor)
+ 
++    # PWNDA-PATCH-48: bid-flow messages are parked rather than dropped while
++    # their coin is inactive. Offers are not: they are rebroadcast, and every
++    # network offer for a parked coin would otherwise land here.
++    PWNDA_PARKABLE_MESSAGE_TYPES = (
++        MessageTypes.BID,
++        MessageTypes.BID_ACCEPT,
++        MessageTypes.XMR_BID_FL,
++        MessageTypes.XMR_BID_ACCEPT_LF,
++        MessageTypes.XMR_BID_TXN_SIGS_FL,
++        MessageTypes.XMR_BID_LOCK_SPEND_TX_LF,
++        MessageTypes.XMR_BID_SPLIT,
++        MessageTypes.XMR_BID_LOCK_RELEASE_LF,
++        MessageTypes.ADS_BID_LF,
++        MessageTypes.ADS_BID_ACCEPT_FL,
++    )
++    PWNDA_PARKED_MESSAGE_PREFIX = "pwnda_parked_msg:"
++    PWNDA_PARKED_MESSAGE_MAX_AGE = 3 * 24 * 60 * 60
++
++    def pwndaParkMessage(self, msg, msg_type, coin_id) -> None:
++        """PWNDA-PATCH-48: keep a bid-flow message dropped for an inactive coin.
++
++        A Grove host-wallet coin (ZEPH, ZANO) is inactive for a whole session
++        when the vault is locked at the node's start (PATCH-36). Until v0.19.4 a
++        message dropped for that reason was replayed by the next start's unread
++        inbox scan, because processZmqSmsg never actually marked messages read
++        (it passed `updatestatus`; the RPC takes `setread`). v0.19.4 fixed that
++        (7a3f8b81), so processMsg's `except InactiveCoin` now loses the message
++        for good: an accept, a lock-tx signature, a lock release. Keep it in a
++        Grove-owned KV row instead, and replay it once the coin is back.
++        """
++        if msg_type not in self.PWNDA_PARKABLE_MESSAGE_TYPES:
++            return
++        msgid = msg.get("msgid")
++        if not msgid:
++            return
++        key = self.PWNDA_PARKED_MESSAGE_PREFIX + msgid
++        try:
++            if self.getStringKV(key) is not None:
++                return
++            record = {"parked_at": self.getTime(), "coin": int(coin_id), "msg": msg}
++            self.setStringKV(key, json.dumps(record))
++            self.log.info(
++                f"Parked {MessageTypes(msg_type).name} {self.log.short_id(msgid)}: "
++                f"{Coins(coin_id).name} is not active this session; it is replayed "
++                "at the next start (PWNDA-PATCH-48)"
++            )
++        except Exception as e:
++            self.log.warning(f"PWNDA-PATCH-48: could not park message {msgid}: {e}")
++
++    def pwndaReplayParkedMessages(self) -> None:
++        """PWNDA-PATCH-48: re-process every parked message. One still for an
++        inactive coin is parked again by processMsg, keeping the time it was
++        FIRST parked (a node restarted while the coin stays parked must not
++        refresh it); one older than PWNDA_PARKED_MESSAGE_MAX_AGE is dropped
++        (its bid has expired)."""
++        prefix = self.PWNDA_PARKED_MESSAGE_PREFIX
++        cursor = self.openDB()
++        try:
++            rows = cursor.execute(
++                "SELECT key, value FROM kv_string WHERE key LIKE :prefix",
++                {"prefix": prefix + "%"},
++            ).fetchall()
++        finally:
++            self.closeDB(cursor, commit=False)
++        if not rows:
++            return
++        now: int = self.getTime()
++        replayed: int = 0
++        still_parked: int = 0
++        for key, value in rows:
++            self.clearStringKV(key)
++            try:
++                record = json.loads(value)
++                msg = record["msg"]
++                parked_at = int(record.get("parked_at", 0))
++            except Exception as e:
++                self.log.warning(f"PWNDA-PATCH-48: dropping unreadable parked message {key}: {e}")
++                continue
++            if now - parked_at > self.PWNDA_PARKED_MESSAGE_MAX_AGE:
++                self.log.info(
++                    f"PWNDA-PATCH-48: dropping parked message {self.log.short_id(key[len(prefix):])}, "
++                    "older than its bid could still use"
++                )
++                continue
++            self.processMsg(msg)
++            reparked = self.getStringKV(key)
++            if reparked is None:
++                replayed += 1
++                continue
++            still_parked += 1
++            try:
++                again = json.loads(reparked)
++                again["parked_at"] = parked_at
++                self.setStringKV(key, json.dumps(again))
++            except Exception as e:
++                self.log.warning(f"PWNDA-PATCH-48: could not keep the park time of {key}: {e}")
++        self.log.info(
++            f"Replayed {replayed} parked message(s), {still_parked} still parked (PWNDA-PATCH-48)."
++        )
++
+     def processMsg(self, msg) -> None:
+         try:
+             if "hex" not in msg:
+@@ -16969,6 +17073,7 @@ class BasicSwap(BaseApp, BSXNetwork, Onion, UIApp):
+             self.log.debug(
+                 f"Ignoring message involving inactive coin {Coins(ex.coinid).name}, type {MessageTypes(msg_type).name}."
+             )
++            self.pwndaParkMessage(msg, msg_type, ex.coinid)  # PWNDA-PATCH-48
+         except RevokedOffer as ex:
+             self.log.debug(str(ex))
+         except Exception as ex:
